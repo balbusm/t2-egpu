@@ -24,10 +24,12 @@ sudo ./run.sh              # bring the card up, make it primary, restart session
 ```
 
 `setup.sh` is idempotent - it looks at the current state first and touches
-nothing that is already right. It asks before editing GRUB (`--yes` skips the
-question, `--skip-grub` / `--skip-flatpak` leave those steps out) and never
-loads a module, restarts the session, reboots or installs a package. If it
-changed the kernel command line it says **REBOOT REQUIRED**.
+nothing that is already right. `--skip-flatpak` leaves the Flatpak step out. It
+never loads a module, restarts the session, reboots or installs a package, and
+**it does not touch the bootloader**: no kernel command line parameters are
+needed, and cold start with the enclosure plugged in works on a stock command
+line. Do not add `pci=assign-busses,hpbussize=...` - it hangs the boot right
+after GRUB when the tunnel is up at power-on (see FINDINGS.md).
 
 **Not after every driver update - only when the check says so.** The NVIDIA
 620.x source carries a `softdep` (610.43.02 does not) that makes `kmod` ignore
@@ -104,9 +106,9 @@ from any path and under any directory name.
 
 | file | role |
 |---|---|
-| `setup.sh` | **one-time setup, repeated after a driver update.** Writes the canonical `modprobe.d` file and the udev rule, adds missing words to the GRUB command line (asks first), installs the Flatpak NVIDIA sync service **and runs it once** (downloads the extensions for the host driver, removes the old ones), installs the commands, fixes execute bits, removes the nvidia `softdep` (`setup/01-patch-nvidia-softdep.sh`), then runs `01-check.sh`. Needs no card. Also installs the `egpu-run` and `egpu-setup` commands into `/usr/local/bin` (exec wrappers, not symlinks, and not in `~/.local/bin` - `sudo` does not search a home directory). The softdep rebuild is deliberately the last step before the verdict |
+| `setup.sh` | **one-time setup, repeated after a driver update.** Writes the canonical `modprobe.d` file and the udev rule, installs the Flatpak NVIDIA sync service **and runs it once** (downloads the extensions for the host driver, removes the old ones), installs the commands, fixes execute bits, removes the nvidia `softdep` (`setup/01-patch-nvidia-softdep.sh`), then runs `01-check.sh`. Needs no card. Also installs the `egpu-run` and `egpu-setup` commands into `/usr/local/bin` (exec wrappers, not symlinks, and not in `~/.local/bin` - `sudo` does not search a home directory). The softdep rebuild is deliberately the last step before the verdict |
 | `run.sh` | **entry point.** Check gate → window and BARs → link cap → GSP → driver stack → report. With NO arguments it also applies `--restart-ui` and `--primary-gpu`, so the bare command restarts your session and makes the card the compositor's primary GPU — it says so and waits 5 s first. Any flag suppresses both. Teardown lives here too: `--reset`, `--off`, `--release`, `--unload` - all four are handled before topology discovery, so they work with the card already gone |
-| `scripts/01-check.sh` | prerequisites: tools, kernel, headers, driver, **effective** modprobe configuration, udev, cmdline, hardware, package integrity. `--fix` writes the canonical modprobe.d file (also for a wrong D3cold / ReBAR setting), `--quiet` returns only an exit code |
+| `scripts/01-check.sh` | prerequisites: tools, kernel, headers, driver, **effective** modprobe configuration, udev, hardware, package integrity. `--fix` writes the canonical modprobe.d file (also for a wrong D3cold / ReBAR setting), `--quiet` returns only an exit code |
 | `scripts/02-devices.sh` | list external GPU candidates and their topology. Read-only, no root needed |
 | `scripts/03-build-module.sh` | root-port window and BARs: rebuild the window module for the running kernel → `04` → `05`. `run.sh` calls it with `--configure-only`, so nothing is loaded; `--no-load` stops even earlier |
 | `scripts/04-window.sh` | move the prefetchable window above 4 GB, remove and rescan the tunnel subtree |
@@ -223,8 +225,7 @@ the concatenation, not file names.
   cannot be perturbed afterwards. `EGPU_LOG_KEEP=0` disables it.
 - No reference monitor or captured EDID is needed; any display works.
 
-What the package cannot carry for you: kernel parameters. They need a
-bootloader edit and a reboot, so `01-check.sh` only reports them.
+The package needs no kernel parameters and does not edit the bootloader.
 
 udev rules it *does* carry, and that is worth knowing: `05-load-driver.sh`
 writes `/etc/udev/rules.d/71-nvidia.rules` on every run, shadowing the
