@@ -66,10 +66,27 @@ not by the kernel's PCI scan.
 **Without the enclosure the boot is not delayed.** The enclosure is recognised by
 its Thunderbolt `unique_id`, which is in sysfs from the first second; if it is not
 there the unit exits at once. The id is learned on the first boot with the card
-(`/var/lib/egpu-boot/tb-uuids`; or set `EGPU_TB_UUID`). After changing the
+(`/var/lib/egpu-boot/tb-uuids`; or pin it by hand, see below). After changing the
 enclosure: connect it and run `sudo egpu-boot --refresh` (replaces the learned id,
 errors out if no card / no identifiable enclosure is found, does not bring the card
 up). `sudo egpu-boot --clean` forgets the id.
+
+**Another way to recognise the enclosure: by name.** Instead of the learned id you
+can match the Thunderbolt `device_name` in `/etc/default/egpu-boot`:
+
+```bash
+cat /sys/bus/thunderbolt/devices/*/device_name   # or: boltctl list
+# /etc/default/egpu-boot
+EGPU_TB_NAME="TBT5"        # exact name, or a shell pattern such as "TBT*"
+```
+
+`EGPU_TB_NAME` (and `EGPU_TB_UUID`, which pins the id by hand) override the learned
+id; nothing is learned while either is set, and if both are set, matching either one
+counts. The name is set by the enclosure's firmware and is *not* unique: every unit
+of the same model matches, which is the point if you swap the enclosure for the same
+model (its id changes, its name does not), and a drawback if two such enclosures can
+be connected at once. The dock's name is of no use here - it is never a card.
+
 A failing or hanging bring-up cannot keep the login screen away: the unit only
 orders before the display manager, and times out after 300 s.
 
@@ -339,4 +356,3 @@ card's name) as a lighter-weight alternative that still lets other ICDs load.
 - GSP running — `GSP Firmware Version: 610.43.02`
 - **display output from the card's own HDMI port**, 3840x2160, 256-byte EDID
 - P8, 22 W at idle; fans at 0 % / 47 °C is zero-RPM mode, not a fault
-- DisplayPort not working
