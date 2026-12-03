@@ -333,10 +333,19 @@ If that alone does not fix presentation, some DXVK-based Proton versions also
 honour `DXVK_FILTER_DEVICE_NAME="NVIDIA GeForce RTX 4080"` (adjust to your
 card's name) as a lighter-weight alternative that still lets other ICDs load.
 
+DX12 games run through vkd3d-proton, which has its own filter, by card name as well:
+`VKD3D_FILTER_DEVICE_NAME="RTX 4080"`. The value is matched as a substring of the
+device name (`vulkaninfo --summary | grep deviceName`), so a short part such as
+"RTX 4080" is enough. Use it together with `DXVK_FILTER_DEVICE_NAME` in the launch
+option:
+
+```
+DXVK_FILTER_DEVICE_NAME="RTX 4080" VKD3D_FILTER_DEVICE_NAME="RTX 4080" %command%
+```
+
 ## Confirmed 2026-08-21
 
 - `nvidia-smi` works, RTX 4080, 16376 MiB
 - GSP running — `GSP Firmware Version: 610.43.02`
 - **display output from the card's own HDMI port**, 3840x2160, 256-byte EDID
 - P8, 22 W at idle; fans at 0 % / 47 °C is zero-RPM mode, not a fault
-- DisplayPort not working
