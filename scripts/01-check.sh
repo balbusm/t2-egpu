@@ -343,7 +343,7 @@ hdr "8. Package integrity"
 # the same thing.
 [[ -x $EGPU_ROOT/run.sh ]] && pass "run.sh" || fail "run.sh - missing or not executable"
 [[ -x $EGPU_ROOT/setup.sh ]] && pass "setup.sh" || fail "setup.sh - missing or not executable"
-[[ -x $EGPU_ROOT/setup/boot/egpu-boot.sh ]] && pass "setup/boot/egpu-boot.sh" || fail "setup/boot/egpu-boot.sh - missing or not executable"
+[[ -x $EGPU_ROOT/boot/egpu-boot.sh ]] && pass "boot/egpu-boot.sh" || fail "boot/egpu-boot.sh - missing or not executable"
 for f in 01-check.sh 02-devices.sh 03-build-module.sh 04-window.sh \
          05-load-driver.sh 06-bar-fallback.sh 07-link-cap-gsp.sh 08-check-outputs.sh \
          09-primary-gpu.sh 10-teardown.sh; do
@@ -357,8 +357,8 @@ for f in "$EGPU_ROOT"/setup/[0-9]*-*.sh; do
 done
 shopt -u nullglob
 for f in lib/egpu-lib.sh module/egpu_rp_window.c module/Makefile \
-         setup/extras/flatpak-nvidia-sync setup/extras/flatpak-nvidia-sync.service \
-         setup/boot/egpu-boot.service; do
+         extras/flatpak-nvidia-sync extras/flatpak-nvidia-sync.service \
+         boot/egpu-boot.service; do
     [[ -f $EGPU_ROOT/$f ]] && pass "$f" || fail "$f - missing"
 done
 shopt -s nullglob

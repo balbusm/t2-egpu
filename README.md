@@ -114,9 +114,9 @@ enclosure loses power: power-cycle the enclosure, then `sudo ./run.sh`.
 run.sh              the entry point for a bring-up
 setup.sh            one-time setup, again after a driver update
 scripts/            the numbered steps of a bring-up, in execution order
-setup/              the numbered steps setup.sh calls, in its own order;
-                    setup/extras/ holds files it installs (flatpak-nvidia-sync + unit);
-                    setup/boot/ is the boot-time bring-up (egpu-boot.sh + egpu-boot.service)
+setup/              the numbered steps setup.sh calls, in its own order
+extras/             files setup.sh installs (flatpak-nvidia-sync + unit)
+boot/               the boot-time bring-up (egpu-boot.sh + egpu-boot.service)
 lib/egpu-lib.sh     topology discovery and shared plumbing. Sourced, not run
 module/             source of the window module plus its Makefile
 logs/               run logs, one file per bring-up. Newest 10 kept
@@ -150,9 +150,9 @@ from any path and under any directory name.
 | `scripts/08-check-outputs.sh` | card outputs and whether GSP really started. Read-only |
 | `scripts/09-primary-gpu.sh` | **opt-in, verified working.** Make the card the compositor's *primary* GPU via a udev tag, so the monitor on it needs no tunnel round trip. Measured: external **137.9 → 230 fps**, internal **181.1 → ~150** — the cost moves, it does not vanish. Applications then land on the card with no offload variables at all. `--on` is this-boot-only, `--on --persist` survives reboot, `--off` clears both. `run.sh` runs it as *its own* step 10, only with `--primary-gpu` — that number is run.sh's internal step, not this file's position |
 | `scripts/10-teardown.sh` | **untested.** Let go of the card so the cable can be pulled with the machine running. `--release` (drop GPU selection, tag the card `mutter-device-ignore`, restart the session — the cable is *not* safe yet), then `--unload` (unload the stack, verify nothing holds it — now it is). `--off` undoes `--release`, `--status` shows who holds the card. Reachable as `run.sh --release` / `--unload` |
-| `setup/boot/egpu-boot.sh` | **boot-time bring-up ("cold-hot" start).** Run by `egpu-boot.service`, or by hand as `sudo egpu-boot`. Ordered before the display manager. Kill switch, "already up" check, recognises the enclosure by its Thunderbolt id (no enclosure: exits at once), waits up to 30 s for the card, then `run.sh --primary-gpu`. `--refresh` / `--clean` manage the learned enclosure id; `egpu-boot.service` sits next to it in `setup/boot/`. Configured by the optional `/etc/default/egpu-boot` |
+| `boot/egpu-boot.sh` | **boot-time bring-up ("cold-hot" start).** Run by `egpu-boot.service`, or by hand as `sudo egpu-boot`. Ordered before the display manager. Kill switch, "already up" check, recognises the enclosure by its Thunderbolt id (no enclosure: exits at once), waits up to 30 s for the card, then `run.sh --primary-gpu`. `--refresh` / `--clean` manage the learned enclosure id; `egpu-boot.service` sits next to it in `boot/`. Configured by the optional `/etc/default/egpu-boot` |
 | `setup/01-patch-nvidia-softdep.sh` | **called by `setup.sh`, never by `run.sh`.** Remove `MODULE_SOFTDEP` from the nvidia DKMS source and rebuild, so `install nvidia /bin/false` works again. Does nothing when already right; `--force` rebuilds anyway, `--all-kernels` covers every kernel dkms has the module for. `setup.sh` calls it |
-| `setup/extras/` | `flatpak-nvidia-sync` and its systemd unit. Installs the Flatpak `org.freedesktop.Platform.GL/GL32.nvidia-<version>` extensions that match the host driver, at boot, and removes old ones - a Flatpak app needs the extension for exactly the host's driver version. `setup.sh` copies them to `/usr/local/bin` and `/etc/systemd/system` (root-owned, because systemd runs the script as root), enables the unit and starts it once |
+| `extras/` | `flatpak-nvidia-sync` and its systemd unit. Installs the Flatpak `org.freedesktop.Platform.GL/GL32.nvidia-<version>` extensions that match the host driver, at boot, and removes old ones - a Flatpak app needs the extension for exactly the host's driver version. `setup.sh` copies them to `/usr/local/bin` and `/etc/systemd/system` (root-owned, because systemd runs the script as root), enables the unit and starts it once |
 | `lib/egpu-lib.sh` | shared topology discovery **and shared plumbing** — reporters, logging with a guaranteed flush, the GSP kill switch, the KMS load sequence, the mutter udev-rule writer, link-cap and ReBAR register access. Sourced, not run |
 | `module/` | source of the window module plus its Makefile. Rebuilt on every run |
 | `logs/` | run logs, the last 10 per kind (`EGPU_LOG_KEEP` changes it, `0` keeps everything) |

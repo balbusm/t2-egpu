@@ -20,7 +20,7 @@
 #                                      other files commented out (with a .bak)
 #   3. /etc/udev                       71-nvidia.rules, shadowing the one that
 #                                      loads the driver by name
-#   4. flatpak NVIDIA extensions       setup/extras/flatpak-nvidia-sync ->
+#   4. flatpak NVIDIA extensions       extras/flatpak-nvidia-sync ->
 #                                      /usr/local/bin, plus its systemd unit,
 #                                      enabled. Runs at boot, keeps the Flatpak
 #                                      GL/GL32 extensions on the host's driver
@@ -77,8 +77,8 @@ egpu_require_root "$@"
 ROOT=$SELFDIR
 SCRIPTS=$ROOT/scripts
 SETUPDIR=$ROOT/setup
-EXTRAS=$ROOT/setup/extras
-BOOTDIR=$ROOT/setup/boot
+EXTRAS=$ROOT/extras
+BOOTDIR=$ROOT/boot
 KVER=$(uname -r)
 PROBLEMS=0      # something the script could not do itself
 problem() { PROBLEMS=$((PROBLEMS+1)); bad "$@"; }
@@ -154,7 +154,7 @@ if (( SKIP_FLATPAK )); then
 elif ! command -v flatpak >/dev/null; then
     info "flatpak is not installed - nothing to sync"
 elif [[ ! -f $EXTRAS/flatpak-nvidia-sync || ! -f $EXTRAS/flatpak-nvidia-sync.service ]]; then
-    problem "setup/extras/flatpak-nvidia-sync(.service) missing from the package"
+    problem "extras/flatpak-nvidia-sync(.service) missing from the package"
 else
     # Root-owned and outside any home directory on purpose: systemd runs it as
     # root, so it must not be a file an unprivileged user can rewrite.
@@ -212,7 +212,7 @@ wrapper_text() {
     printf '# Written by egpu-setup. Re-run setup.sh to repoint it if the package moves.\n'
     printf 'exec %q "$@"\n' "$1"
 }
-for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:setup/boot/egpu-boot.sh; do
+for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:boot/egpu-boot.sh; do
     name=${pair%%:*}; dest=$CMDDIR/$name; target=$ROOT/${pair#*:}
     if cmp -s <(wrapper_text "$target") "$dest" 2>/dev/null; then
         ok "$dest -> $target"
@@ -242,7 +242,7 @@ BCONF=/etc/default/egpu-boot
 if (( SKIP_BOOT )); then
     info "skipped (--skip-boot-service)"
 elif [[ ! -f $BOOTDIR/egpu-boot.service ]]; then
-    problem "setup/boot/egpu-boot.service missing from the package"
+    problem "boot/egpu-boot.service missing from the package"
 else
     changed=0
     if cmp -s "$BOOTDIR/egpu-boot.service" "$BUNIT" 2>/dev/null; then ok "$BUNIT is up to date"
