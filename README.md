@@ -16,10 +16,27 @@ down.
 ```bash
 cd <package-directory>
 
-sudo ./scripts/01-check.sh          # what is in place, what is missing
-sudo ./scripts/01-check.sh --fix    # write the missing modprobe.d file
+sudo ./setup.sh            # ONCE, and again whenever 01-check asks for it (typically
+                           # after a driver update): put in place every block
+                           # 01-check looks at. Needs no card.
+sudo ./scripts/01-check.sh          # what is in place, what is missing (read-only)
 sudo ./run.sh              # bring the card up, make it primary, restart session
 ```
+
+`setup.sh` is idempotent - it looks at the current state first and touches
+nothing that is already right. It asks before editing GRUB (`--yes` skips the
+question, `--skip-grub` / `--skip-flatpak` leave those steps out) and never
+loads a module, restarts the session, reboots or installs a package. If it
+changed the kernel command line it says **REBOOT REQUIRED**.
+
+**Not after every driver update - only when the check says so.** The NVIDIA
+620.x source carries a `softdep` (610.43.02 does not) that makes `kmod` ignore
+`install nvidia /bin/false`, so the block that keeps the driver from binding
+before the link-speed cap silently stops working. A new driver package unpacks a
+fresh source tree and the patch is gone; whether a later version still ships the
+`softdep` is up to NVIDIA. `run.sh` does not start in that case: its `01-check`
+gate fails with *nvidia autoload is NOT blocked* and names `egpu-setup` as the
+fix, which removes the softdep and rebuilds (`setup/01-patch-nvidia-softdep.sh`).
 
 Note that the bare `run.sh` is the *most* consequential form, not the safest:
 with no arguments it applies `--restart-ui` and `--primary-gpu`. It prints that
@@ -40,7 +57,7 @@ sudo ./run.sh --release    # compositor lets go, session restarts
 sudo ./run.sh --unload     # after logging back in - now it is
 ```
 
-On a new machine, or after reinstalling, **always start with `01-check.sh`**.
+On a new machine, or after reinstalling, **always start with `setup.sh`**.
 Missing files under `/etc` do not show up as a script error — they show up as
 a machine **reset**. That is why `run.sh` runs the check as a gate and
 aborts before touching hardware.
@@ -61,17 +78,22 @@ enclosure loses power: power-cycle the enclosure, then `sudo ./run.sh`.
 ## Layout
 
 ```
-run.sh              the entry point - the only thing in the root you run
-scripts/            the numbered steps, in execution order
+run.sh              the entry point for a bring-up
+setup.sh            one-time setup, again after a driver update
+scripts/            the numbered steps of a bring-up, in execution order
+setup/              the numbered steps setup.sh calls, in its own order;
+                    setup/extras/ holds files it installs (flatpak-nvidia-sync + unit)
 lib/egpu-lib.sh     topology discovery and shared plumbing. Sourced, not run
 module/             source of the window module plus its Makefile
 logs/               run logs, one file per bring-up. Newest 10 kept
 build/              module build output, regenerated
 ```
 
-Only `run.sh` sits in the root, because it is the only script you invoke in a
-normal bring-up. Everything under `scripts/` is either something `run.sh` calls
-for you or a diagnostic you reach for when it goes wrong.
+Only `run.sh` and `setup.sh` sit in the root: the first is the one script you
+invoke in a normal bring-up, the second you run once and after a driver update.
+Everything under `scripts/` is either something `run.sh` calls for you or a
+diagnostic you reach for when it goes wrong; everything under `setup/` is called
+by `setup.sh`.
 
 Paths are derived, not assumed: `lib/egpu-lib.sh` works out the package root
 from its own location and exports `EGPU_ROOT` / `EGPU_SCRIPTS` / `EGPU_LOGS` /
@@ -82,8 +104,9 @@ from any path and under any directory name.
 
 | file | role |
 |---|---|
+| `setup.sh` | **one-time setup, repeated after a driver update.** Writes the canonical `modprobe.d` file and the udev rule, adds missing words to the GRUB command line (asks first), installs the Flatpak NVIDIA sync service **and runs it once** (downloads the extensions for the host driver, removes the old ones), installs the commands, fixes execute bits, removes the nvidia `softdep` (`setup/01-patch-nvidia-softdep.sh`), then runs `01-check.sh`. Needs no card. Also installs the `egpu-run` and `egpu-setup` commands into `/usr/local/bin` (exec wrappers, not symlinks, and not in `~/.local/bin` - `sudo` does not search a home directory). The softdep rebuild is deliberately the last step before the verdict |
 | `run.sh` | **entry point.** Check gate → window and BARs → link cap → GSP → driver stack → report. With NO arguments it also applies `--restart-ui` and `--primary-gpu`, so the bare command restarts your session and makes the card the compositor's primary GPU — it says so and waits 5 s first. Any flag suppresses both. Teardown lives here too: `--reset`, `--off`, `--release`, `--unload` - all four are handled before topology discovery, so they work with the card already gone |
-| `scripts/01-check.sh` | prerequisites: tools, kernel, headers, driver, **effective** modprobe configuration, udev, cmdline, hardware, package integrity. `--fix` writes the canonical modprobe.d file, `--quiet` returns only an exit code |
+| `scripts/01-check.sh` | prerequisites: tools, kernel, headers, driver, **effective** modprobe configuration, udev, cmdline, hardware, package integrity. `--fix` writes the canonical modprobe.d file (also for a wrong D3cold / ReBAR setting), `--quiet` returns only an exit code |
 | `scripts/02-devices.sh` | list external GPU candidates and their topology. Read-only, no root needed |
 | `scripts/03-build-module.sh` | root-port window and BARs: rebuild the window module for the running kernel → `04` → `05`. `run.sh` calls it with `--configure-only`, so nothing is loaded; `--no-load` stops even earlier |
 | `scripts/04-window.sh` | move the prefetchable window above 4 GB, remove and rescan the tunnel subtree |
@@ -93,6 +116,8 @@ from any path and under any directory name.
 | `scripts/08-check-outputs.sh` | card outputs and whether GSP really started. Read-only |
 | `scripts/09-primary-gpu.sh` | **opt-in, verified working.** Make the card the compositor's *primary* GPU via a udev tag, so the monitor on it needs no tunnel round trip. Measured: external **137.9 → 230 fps**, internal **181.1 → ~150** — the cost moves, it does not vanish. Applications then land on the card with no offload variables at all. `--on` is this-boot-only, `--on --persist` survives reboot, `--off` clears both. `run.sh` runs it as *its own* step 10, only with `--primary-gpu` — that number is run.sh's internal step, not this file's position |
 | `scripts/10-teardown.sh` | **untested.** Let go of the card so the cable can be pulled with the machine running. `--release` (drop GPU selection, tag the card `mutter-device-ignore`, restart the session — the cable is *not* safe yet), then `--unload` (unload the stack, verify nothing holds it — now it is). `--off` undoes `--release`, `--status` shows who holds the card. Reachable as `run.sh --release` / `--unload` |
+| `setup/01-patch-nvidia-softdep.sh` | **called by `setup.sh`, never by `run.sh`.** Remove `MODULE_SOFTDEP` from the nvidia DKMS source and rebuild, so `install nvidia /bin/false` works again. Does nothing when already right; `--force` rebuilds anyway, `--all-kernels` covers every kernel dkms has the module for. `setup.sh` calls it |
+| `setup/extras/` | `flatpak-nvidia-sync` and its systemd unit. Installs the Flatpak `org.freedesktop.Platform.GL/GL32.nvidia-<version>` extensions that match the host driver, at boot, and removes old ones - a Flatpak app needs the extension for exactly the host's driver version. `setup.sh` copies them to `/usr/local/bin` and `/etc/systemd/system` (root-owned, because systemd runs the script as root), enables the unit and starts it once |
 | `lib/egpu-lib.sh` | shared topology discovery **and shared plumbing** — reporters, logging with a guaranteed flush, the GSP kill switch, the KMS load sequence, the mutter udev-rule writer, link-cap and ReBAR register access. Sourced, not run |
 | `module/` | source of the window module plus its Makefile. Rebuilt on every run |
 | `logs/` | run logs, the last 10 per kind (`EGPU_LOG_KEEP` changes it, `0` keeps everything) |
@@ -102,7 +127,8 @@ position in the pipeline:
 `01`–`06` execute in order, `07`–`08` are variants and diagnostics, `09`–`10`
 decide what *uses* the card once it is up — who composites, and how to let go
 of it again. The numbers are zero-padded so the shell sorts them in execution
-order; `ls` and the table above agree.
+order; `ls` and the table above agree. `setup/` has its own numbering, in the
+order `setup.sh` runs its steps.
 
 ---
 
