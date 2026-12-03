@@ -20,7 +20,7 @@
 #                                      other files commented out (with a .bak)
 #   3. /etc/udev                       71-nvidia.rules, shadowing the one that
 #                                      loads the driver by name
-#   4. flatpak NVIDIA extensions       setup/extras/flatpak-nvidia-sync ->
+#   4. flatpak NVIDIA extensions       extras/flatpak-nvidia-sync ->
 #                                      /usr/local/bin, plus its systemd unit,
 #                                      enabled. Runs at boot, keeps the Flatpak
 #                                      GL/GL32 extensions on the host's driver
@@ -28,22 +28,29 @@
 #                                      new driver is matched without a reboot
 #                                      (installs the missing extensions, removes
 #                                      the old ones).
-#   5. commands                        /usr/local/bin/egpu-run and egpu-setup
-#   6. permissions                     execute bit on the package's own scripts
-#   7. nvidia softdep                  setup/01-patch-nvidia-softdep.sh. nvidia
+#   5. commands                        /usr/local/bin/egpu-run, egpu-setup, egpu-boot
+#   6. boot service                    egpu-boot.service: at boot, BEFORE the login
+#                                      screen, brings the card up if the enclosure
+#                                      is connected, otherwise exits at once.
+#                                      ENABLED, not started - it takes effect at
+#                                      the next boot.
+#   7. permissions                     execute bit on the package's own scripts
+#   8. nvidia softdep                  setup/01-patch-nvidia-softdep.sh. nvidia
 #                                      620.x declares a softdep, which makes
 #                                      kmod ignore "install nvidia /bin/false".
 #                                      Re-applied after every driver update.
 #                                      Last because it is the slow one (DKMS).
-#   8. 01-check.sh                     the verdict
+#   9. 01-check.sh                     the verdict
 #
 # WHAT IT NEVER DOES: load or unload a module, touch the card, restart the
-# session, reboot, or install packages.
+# session, reboot, or install packages. (Enabling egpu-boot.service does not start
+# it either.)
 #
 # USAGE
 #
 #   sudo ./setup.sh                  # or: sudo egpu-setup
 #   sudo ./setup.sh --skip-flatpak   # do not install the flatpak sync service
+#   sudo ./setup.sh --skip-boot-service   # do not install the boot-time bring-up
 #
 # NO BOOTLOADER EDIT: the kernel command line needs no changes. Cold start with
 # the enclosure plugged in works on a stock command line (an old pci=assign-busses,
@@ -57,9 +64,10 @@ SELFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/egpu-lib.sh
 source "$SELFDIR/lib/egpu-lib.sh"
 
-SKIP_FLATPAK=0
+SKIP_FLATPAK=0; SKIP_BOOT=0
 for a in "$@"; do case $a in
     --skip-flatpak)  SKIP_FLATPAK=1 ;;
+    --skip-boot-service) SKIP_BOOT=1 ;;
     -h|--help) egpu_usage "$0"; exit 0 ;;
     *) echo "Unknown argument: $a" >&2; exit 1 ;;
 esac; done
@@ -69,7 +77,8 @@ egpu_require_root "$@"
 ROOT=$SELFDIR
 SCRIPTS=$ROOT/scripts
 SETUPDIR=$ROOT/setup
-EXTRAS=$ROOT/setup/extras
+EXTRAS=$ROOT/extras
+BOOTDIR=$ROOT/boot
 KVER=$(uname -r)
 PROBLEMS=0      # something the script could not do itself
 problem() { PROBLEMS=$((PROBLEMS+1)); bad "$@"; }
@@ -145,7 +154,7 @@ if (( SKIP_FLATPAK )); then
 elif ! command -v flatpak >/dev/null; then
     info "flatpak is not installed - nothing to sync"
 elif [[ ! -f $EXTRAS/flatpak-nvidia-sync || ! -f $EXTRAS/flatpak-nvidia-sync.service ]]; then
-    problem "setup/extras/flatpak-nvidia-sync(.service) missing from the package"
+    problem "extras/flatpak-nvidia-sync(.service) missing from the package"
 else
     # Root-owned and outside any home directory on purpose: systemd runs it as
     # root, so it must not be a file an unprivileged user can rewrite.
@@ -188,7 +197,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 5
-hdr "5. Commands: egpu-run, egpu-setup"
+hdr "5. Commands: egpu-run, egpu-setup, egpu-boot"
 # Wrappers, not symlinks: run.sh and setup.sh locate their siblings through
 # BASH_SOURCE's directory, and through a symlink that would be the link's
 # directory. The path is written in from where THIS copy of the package lives,
@@ -203,7 +212,7 @@ wrapper_text() {
     printf '# Written by egpu-setup. Re-run setup.sh to repoint it if the package moves.\n'
     printf 'exec %q "$@"\n' "$1"
 }
-for pair in egpu-run:run.sh egpu-setup:setup.sh; do
+for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:boot/egpu-boot.sh; do
     name=${pair%%:*}; dest=$CMDDIR/$name; target=$ROOT/${pair#*:}
     if cmp -s <(wrapper_text "$target") "$dest" 2>/dev/null; then
         ok "$dest -> $target"
@@ -222,16 +231,58 @@ if [[ -n ${SUDO_USER:-} ]]; then
 fi
 
 # ---------------------------------------------------------------- 6
-hdr "6. Permissions"
+hdr "6. Boot service (egpu-boot): bring the card up at boot if it is there"
+# "Cold-hot" start: the enclosure may be connected at power-on. The unit runs
+# before the display manager; if the enclosure is connected it waits for the card
+# and runs run.sh with the args in /etc/default/egpu-boot, so the login screen
+# finds the card up. Without the enclosure it exits at once. Enabled here but NOT
+# started: starting it would touch the card, which this script never does.
+BUNIT=/etc/systemd/system/egpu-boot.service
+BCONF=/etc/default/egpu-boot
+if (( SKIP_BOOT )); then
+    info "skipped (--skip-boot-service)"
+elif [[ ! -f $BOOTDIR/egpu-boot.service ]]; then
+    problem "boot/egpu-boot.service missing from the package"
+else
+    changed=0
+    if cmp -s "$BOOTDIR/egpu-boot.service" "$BUNIT" 2>/dev/null; then ok "$BUNIT is up to date"
+    else
+        [[ -f $BUNIT && ! -e $BUNIT.orig ]] && cp -a "$BUNIT" "$BUNIT.orig" && info "kept the previous unit as $BUNIT.orig"
+        install -m 0644 -o root -g root "$BOOTDIR/egpu-boot.service" "$BUNIT" \
+            && { ok "installed $BUNIT"; changed=1; } || problem "could not install $BUNIT"
+    fi
+    (( changed )) && systemctl daemon-reload
+    if systemctl is-enabled --quiet egpu-boot.service 2>/dev/null; then
+        ok "service enabled (runs at boot)"
+    else
+        systemctl enable egpu-boot.service >/dev/null 2>&1 \
+            && ok "service enabled (runs at the next boot)" || problem "could not enable egpu-boot.service"
+    fi
+    if [[ ! -e $BCONF ]]; then
+        cat > "$BCONF" <<'CONF'
+# Read by egpu-boot (the boot-time bring-up). Shell syntax. Everything is optional.
+#EGPU_BOOT_ARGS="--primary-gpu"   # run.sh flags; "--plain" = only bring the card up
+#EGPU_BOOT_WAIT=30                # seconds to wait for the card to appear
+#EGPU_TB_UUID=""                  # enclosure's Thunderbolt unique_id (default: learned)
+#GPU=0000:0a:00.0                 # pin the card if there are several
+CONF
+        ok "wrote $BCONF (all commented out - defaults apply)"
+    fi
+    info "kill switch if a boot ever hangs there: add egpu.skip to the kernel line at GRUB (e)"
+    info "                                        or: sudo systemctl disable egpu-boot.service"
+fi
+
+# ---------------------------------------------------------------- 7
+hdr "7. Permissions"
 n=0
-for f in "$ROOT/run.sh" "$ROOT/setup.sh" "$SCRIPTS"/[0-9]*-*.sh "$SETUPDIR"/[0-9]*-*.sh \
+for f in "$ROOT/run.sh" "$ROOT/setup.sh" "$BOOTDIR/egpu-boot.sh" "$SCRIPTS"/[0-9]*-*.sh "$SETUPDIR"/[0-9]*-*.sh \
          "$EXTRAS/flatpak-nvidia-sync"; do
     [[ -f $f && ! -x $f ]] && chmod +x "$f" && { info "chmod +x ${f#$ROOT/}"; n=$((n+1)); }
 done
 (( n )) && ok "$n file(s) made executable" || ok "all scripts executable"
 
-# ---------------------------------------------------------------- 7
-hdr "7. nvidia softdep (so that 'install nvidia /bin/false' is effective)"
+# ---------------------------------------------------------------- 8
+hdr "8. nvidia softdep (so that 'install nvidia /bin/false' is effective)"
 # LAST of the changes on purpose: it is the one slow step (a DKMS rebuild), so
 # everything cheap - the blocks in /etc - is already in place if it fails.
 # The verdict follows directly and checks its result.
@@ -242,8 +293,8 @@ else
     info "skipped (no driver or no dkms)"
 fi
 
-# ---------------------------------------------------------------- 8
-hdr "8. Verdict (01-check.sh)"
+# ---------------------------------------------------------------- 9
+hdr "9. Verdict (01-check.sh)"
 "$SCRIPTS/01-check.sh" --from-setup; check_rc=$?
 
 echo
