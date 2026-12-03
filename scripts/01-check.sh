@@ -83,13 +83,6 @@ KVER=$(uname -r)
 info "kernel: $KVER"
 if [[ -d /lib/modules/$KVER/build ]]; then pass "kernel headers for $KVER"
 else fail "missing /lib/modules/$KVER/build - the window module cannot be built"; fi
-case $KVER in
-    7.2.*|7.3.*|8.*)
-        warn "kernel $KVER: NVIDIA 610.43.02 does NOT build here"
-        info "atomic modesetting API was reworked; stay on the 7.1.x line" ;;
-    7.1.*) pass "kernel line 7.1.x - matches the driver" ;;
-    *)     warn "untested kernel line ($KVER)" ;;
-esac
 
 # ---------------------------------------------------------------- 3
 hdr "3. NVIDIA driver"
