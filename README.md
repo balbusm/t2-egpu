@@ -54,19 +54,26 @@ nothing else.
 ## Start with the enclosure plugged in ("cold-hot")
 
 Connect the enclosure and reboot - nothing else. `setup.sh` installs and enables
-`egpu-boot.service` (`--skip-boot-service` leaves it out), which runs in the
-background after boot: it waits up to 30 s for a card behind the tunnel and, if
-one shows up, runs `run.sh --primary-gpu`. No card (cable pulled, enclosure off),
-nothing happens and the boot is not delayed. The card is still brought up the
-hot-plug way - a few seconds after the system is up - not by the kernel's PCI
-scan. The session is **not** restarted, so the card becomes the primary GPU at
-the next login; if you log in before the bring-up has finished, run
-`sudo egpu-run` once.
+`egpu-boot.service` (`--skip-boot-service` leaves it out). It is ordered
+**before the display manager**: if the enclosure is connected it waits for the
+card, brings it up with `run.sh --primary-gpu`, and only then does the login
+screen start. So the login screen already runs with the card as the primary GPU
+and no session has to be restarted.
+
+The card is still brought up the hot-plug way - a few seconds into userspace -
+not by the kernel's PCI scan.
+
+**Without the enclosure the boot is not delayed.** The enclosure is recognised by
+its Thunderbolt `unique_id`, which is in sysfs from the first second; if it is not
+there the unit exits at once. The id is learned on the first boot with the card
+(`/var/lib/egpu-boot/tb-uuids`, delete the file to relearn; or set `EGPU_TB_UUID`).
+A failing or hanging bring-up cannot keep the login screen away: the unit only
+orders before the display manager, and times out after 300 s.
 
 ```bash
 journalctl -b -u egpu-boot        # what it did this boot
 sudo egpu-boot                    # the same thing by hand
-sudoedit /etc/default/egpu-boot   # EGPU_BOOT_ARGS, EGPU_BOOT_WAIT, GPU
+sudoedit /etc/default/egpu-boot   # EGPU_BOOT_ARGS, EGPU_BOOT_WAIT, EGPU_TB_UUID, GPU
 ```
 
 If a boot ever hangs there: at GRUB press `e` and append `egpu.skip` to the
@@ -139,7 +146,7 @@ from any path and under any directory name.
 | `scripts/08-check-outputs.sh` | card outputs and whether GSP really started. Read-only |
 | `scripts/09-primary-gpu.sh` | **opt-in, verified working.** Make the card the compositor's *primary* GPU via a udev tag, so the monitor on it needs no tunnel round trip. Measured: external **137.9 → 230 fps**, internal **181.1 → ~150** — the cost moves, it does not vanish. Applications then land on the card with no offload variables at all. `--on` is this-boot-only, `--on --persist` survives reboot, `--off` clears both. `run.sh` runs it as *its own* step 10, only with `--primary-gpu` — that number is run.sh's internal step, not this file's position |
 | `scripts/10-teardown.sh` | **untested.** Let go of the card so the cable can be pulled with the machine running. `--release` (drop GPU selection, tag the card `mutter-device-ignore`, restart the session — the cable is *not* safe yet), then `--unload` (unload the stack, verify nothing holds it — now it is). `--off` undoes `--release`, `--status` shows who holds the card. Reachable as `run.sh --release` / `--unload` |
-| `scripts/11-boot.sh` | **boot-time bring-up ("cold-hot" start).** Run by `egpu-boot.service`, or by hand as `sudo egpu-boot`. Kill switch, "already up" check, waits up to 30 s for a card behind the tunnel, then `run.sh --primary-gpu`. No card: says so and exits 0, never delays the boot. Configured by the optional `/etc/default/egpu-boot` |
+| `scripts/11-boot.sh` | **boot-time bring-up ("cold-hot" start).** Run by `egpu-boot.service`, or by hand as `sudo egpu-boot`. Ordered before the display manager. Kill switch, "already up" check, recognises the enclosure by its Thunderbolt id (no enclosure: exits at once), waits up to 30 s for the card, then `run.sh --primary-gpu`. Configured by the optional `/etc/default/egpu-boot` |
 | `setup/01-patch-nvidia-softdep.sh` | **called by `setup.sh`, never by `run.sh`.** Remove `MODULE_SOFTDEP` from the nvidia DKMS source and rebuild, so `install nvidia /bin/false` works again. Does nothing when already right; `--force` rebuilds anyway, `--all-kernels` covers every kernel dkms has the module for. `setup.sh` calls it |
 | `setup/extras/` | `egpu-boot.service` (the boot-time bring-up, enabled by `setup.sh`), plus `flatpak-nvidia-sync` and its systemd unit. Installs the Flatpak `org.freedesktop.Platform.GL/GL32.nvidia-<version>` extensions that match the host driver, at boot, and removes old ones - a Flatpak app needs the extension for exactly the host's driver version. `setup.sh` copies them to `/usr/local/bin` and `/etc/systemd/system` (root-owned, because systemd runs the script as root), enables the unit and starts it once |
 | `lib/egpu-lib.sh` | shared topology discovery **and shared plumbing** — reporters, logging with a guaranteed flush, the GSP kill switch, the KMS load sequence, the mutter udev-rule writer, link-cap and ReBAR register access. Sourced, not run |

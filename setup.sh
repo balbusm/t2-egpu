@@ -29,10 +29,11 @@
 #                                      (installs the missing extensions, removes
 #                                      the old ones).
 #   5. commands                        /usr/local/bin/egpu-run, egpu-setup, egpu-boot
-#   6. boot service                    egpu-boot.service: at boot, brings the card
-#                                      up if one is connected, otherwise does
-#                                      nothing. ENABLED, not started - it takes
-#                                      effect at the next boot.
+#   6. boot service                    egpu-boot.service: at boot, BEFORE the login
+#                                      screen, brings the card up if the enclosure
+#                                      is connected, otherwise exits at once.
+#                                      ENABLED, not started - it takes effect at
+#                                      the next boot.
 #   7. permissions                     execute bit on the package's own scripts
 #   8. nvidia softdep                  setup/01-patch-nvidia-softdep.sh. nvidia
 #                                      620.x declares a softdep, which makes
@@ -230,11 +231,11 @@ fi
 
 # ---------------------------------------------------------------- 6
 hdr "6. Boot service (egpu-boot): bring the card up at boot if it is there"
-# "Cold-hot" start: the enclosure may be connected at power-on. At boot the unit
-# waits (in the background, it does not delay anything) for a card behind the
-# tunnel and, if one shows up, runs run.sh with the args in /etc/default/egpu-boot.
-# No card, nothing happens. Enabled here but NOT started: starting it would
-# touch the card, which this script never does.
+# "Cold-hot" start: the enclosure may be connected at power-on. The unit runs
+# before the display manager; if the enclosure is connected it waits for the card
+# and runs run.sh with the args in /etc/default/egpu-boot, so the login screen
+# finds the card up. Without the enclosure it exits at once. Enabled here but NOT
+# started: starting it would touch the card, which this script never does.
 BUNIT=/etc/systemd/system/egpu-boot.service
 BCONF=/etc/default/egpu-boot
 if (( SKIP_BOOT )); then
@@ -261,6 +262,7 @@ else
 # Read by egpu-boot (the boot-time bring-up). Shell syntax. Everything is optional.
 #EGPU_BOOT_ARGS="--primary-gpu"   # run.sh flags; "--plain" = only bring the card up
 #EGPU_BOOT_WAIT=30                # seconds to wait for the card to appear
+#EGPU_TB_UUID=""                  # enclosure's Thunderbolt unique_id (default: learned)
 #GPU=0000:0a:00.0                 # pin the card if there are several
 CONF
         ok "wrote $BCONF (all commented out - defaults apply)"

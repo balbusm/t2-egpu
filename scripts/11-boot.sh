@@ -1,35 +1,50 @@
 #!/usr/bin/env bash
-# 11-boot.sh - bring the card up at boot, IF one is connected. Run by
-# egpu-boot.service (installed by setup.sh); `sudo egpu-boot` runs the same
-# thing by hand.
+# 11-boot.sh - bring the card up at boot, BEFORE the login screen, IF one is
+# connected. Run by egpu-boot.service (installed by setup.sh); `sudo egpu-boot`
+# runs the same thing by hand.
 #
-# "Cold-hot" mode: the card is cold-plugged (enclosure connected at power-on),
-# but still brought up the hot-plug way - a moment after the system is up, by
-# run.sh, because the BAR/window setup and the link cap have to happen before
-# the driver binds. Nothing here touches PCI before that.
+# "Cold-hot" start: the enclosure is connected at power-on, but the card is
+# brought up the hot-plug way - by run.sh, a few seconds into userspace - because
+# the BAR/window setup and the link cap have to happen before the driver binds.
+# The unit is ordered Before=display-manager.service, so by the time the login
+# screen appears the card is up and already the primary GPU: no session restart.
 #
-# NO CARD, NO HARM: if no external GPU shows up within EGPU_BOOT_WAIT seconds the
-# script says so and exits 0. It never delays the boot: the unit does not block
-# multi-user.target or the display manager, it only waits in the background.
+# NO CARD, NO DELAY: the display manager waits for this script, so it must be
+# quick when there is nothing to wait for. It recognises the enclosure by its
+# Thunderbolt unique_id, which is in sysfs from the first second of the boot,
+# long before the PCIe tunnel exists:
+#
+#   no learned/configured id is present   -> exit at once (cable out, enclosure
+#                                            off, or only a dock connected)
+#   the id is present                     -> wait up to EGPU_BOOT_WAIT s for the
+#                                            card to appear, then run.sh
+#   nothing learned yet (first boot)      -> wait for any card, as above; the id of
+#                                            the enclosure is learned from where
+#                                            the card is found
+#
+# The learned ids live in /var/lib/egpu-boot/tb-uuids (delete the file to
+# relearn). EGPU_TB_UUID in the config overrides learning.
 #
 # What it does, in order:
 #   1. kill switch        "egpu.skip" on the kernel command line -> do nothing
 #   2. already up         driver loaded and nvidia-smi answers -> do nothing
-#   3. wait for the card  a display controller behind a Thunderbolt/USB4 tunnel
-#                         (the tunnel appears when bolt authorises the enclosure,
-#                         a few seconds after boot)
-#   4. run.sh $EGPU_BOOT_ARGS
+#   3. is the enclosure here?  see above
+#   4. wait for the card  a display controller behind a Thunderbolt/USB4 tunnel
+#                         (it appears when bolt authorises the enclosure)
+#   5. run.sh $EGPU_BOOT_ARGS
+#
+# A failure never keeps the machine from booting: the unit is ordered, not
+# required, by the display manager, and has a time limit.
 #
 # CONFIGURATION (optional) - /etc/default/egpu-boot, sourced as shell:
-#   EGPU_BOOT_ARGS="--primary-gpu"   run.sh flags. The default installs the udev
-#                                    tag that makes the card the compositor's
-#                                    primary GPU; it does NOT restart the session
-#                                    (any flag suppresses run.sh's defaults), so
-#                                    the next login picks it up. Use "--plain" to
-#                                    only bring the card up. Do NOT put
-#                                    --restart-ui here unless nobody can be logged
-#                                    in: it would kill a session on a slow boot.
+#   EGPU_BOOT_ARGS="--primary-gpu"   run.sh flags. The default makes the card the
+#                                    compositor's primary GPU (no session restart
+#                                    is needed: nothing is running yet). "--plain"
+#                                    = only bring the card up. Do not add
+#                                    --restart-ui, there is nothing to restart.
 #   EGPU_BOOT_WAIT=30                seconds to wait for the card to appear
+#   EGPU_TB_UUID="..."               Thunderbolt unique_id(s) of the enclosure
+#                                    (see /sys/bus/thunderbolt/devices/*/unique_id)
 #   GPU=0000:0a:00.0                 pin the card when there are several
 #
 # IF A BOOT EVER HANGS HERE: at the GRUB menu press e and append egpu.skip to the
@@ -48,12 +63,34 @@ egpu_require_root "$@"
 
 EGPU_BOOT_ARGS=${EGPU_BOOT_ARGS:---primary-gpu}
 EGPU_BOOT_WAIT=${EGPU_BOOT_WAIT:-30}
+EGPU_TB_UUID=${EGPU_TB_UUID:-}
 CONF=/etc/default/egpu-boot
+STATE_DIR=/var/lib/egpu-boot
+LEARNED=$STATE_DIR/tb-uuids
+TB=/sys/bus/thunderbolt/devices
 # shellcheck disable=SC1090
 [[ -r $CONF ]] && source "$CONF"
 export GPU   # pinned card, if the config sets one
 
 say() { echo "egpu-boot: $*"; }
+
+# unique_ids of every Thunderbolt device present right now
+tb_present() { cat "$TB"/*/unique_id 2>/dev/null; }
+
+# unique_ids of the peripherals in the Thunderbolt domain behind the card's
+# root port (the host router, N-0, is not one of them).
+tb_behind_card() {
+    local rp dom n d
+    rp=$(readlink -f "/sys/bus/pci/devices/$EGPU_ROOT_PORT" 2>/dev/null) || return 0
+    for dom in "$TB"/domain*; do
+        [[ -e $dom ]] || continue
+        [[ $(readlink -f "$dom") == "$rp"/* ]] || continue
+        n=${dom##*/domain}
+        for d in "$TB/$n"-*; do
+            [[ -e $d && $d != "$TB/$n-0" ]] && cat "$d/unique_id" 2>/dev/null
+        done
+    done
+}
 
 if grep -qw 'egpu\.skip' /proc/cmdline; then
     say "egpu.skip on the kernel command line - doing nothing"
@@ -63,6 +100,26 @@ fi
 if [[ -d /sys/module/nvidia ]] && nvidia-smi >/dev/null 2>&1; then
     say "the card is already up - nothing to do"
     exit 0
+fi
+
+# Is the enclosure connected? Decided from sysfs alone, so a boot without it
+# costs nothing.
+want=$EGPU_TB_UUID
+[[ -z $want && -r $LEARNED ]] && want=$(cat "$LEARNED")
+if [[ -n $want ]]; then
+    present=$(tb_present)
+    found=0
+    for u in $want; do grep -qxF "$u" <<<"$present" && found=1; done
+    if (( ! found )); then
+        say "the enclosure ($want) is not connected - nothing to do"
+        exit 0
+    fi
+    say "the enclosure is connected - waiting for the card"
+elif [[ -z $(ls "$TB" 2>/dev/null | grep -E '^[0-9]+-[1-9]') ]]; then
+    say "no Thunderbolt peripheral connected - nothing to do"
+    exit 0
+else
+    say "no enclosure learned yet - waiting for any external GPU"
 fi
 
 deadline=$(( SECONDS + EGPU_BOOT_WAIT ))
@@ -77,6 +134,15 @@ while :; do
 done
 
 say "found: $(head -1 <<<"$cand" | cut -d'|' -f1,3 | tr '|' ' ')"
+
+# Learn which enclosure this is, so later boots without it exit at once.
+if [[ -z $EGPU_TB_UUID && ! -s $LEARNED ]] && egpu_resolve "${GPU:-}" >/dev/null 2>&1; then
+    ids=$(tb_behind_card | sort -u | tr '\n' ' ')
+    if [[ -n $ids ]]; then
+        mkdir -p "$STATE_DIR" && echo "$ids" > "$LEARNED" && say "learned the enclosure: $ids"
+    fi
+fi
+
 # Let the tunnel finish enumerating before the subtree is removed and rescanned.
 sleep 3
 

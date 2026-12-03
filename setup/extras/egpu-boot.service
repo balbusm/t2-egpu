@@ -1,13 +1,19 @@
 [Unit]
-Description=Bring up the external GPU at boot, if one is connected
+Description=Bring up the external GPU before the login screen, if one is connected
+# bolt authorises the enclosure, which is what creates the PCIe tunnel. It is
+# D-Bus activated and would not be started by "After=" alone.
+Wants=bolt.service
 After=bolt.service systemd-udevd.service local-fs.target
+# The login screen must find the card already up. This is ordering only: if the
+# unit fails or times out, the display manager still starts.
+Before=display-manager.service
 
 [Service]
-# simple, not oneshot: a oneshot would hold up multi-user.target for as long as
-# it waits for a card that may not be there. It simply runs in the background.
-Type=simple
+Type=oneshot
 ExecStart=/usr/local/bin/egpu-boot
-RuntimeMaxSec=900
+# Costs nothing without the enclosure (exits at once). With it, a bring-up takes
+# well under a minute; the limit only bounds a hang so the login screen still comes.
+TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
