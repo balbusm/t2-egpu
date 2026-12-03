@@ -52,6 +52,11 @@
 #                                    --restart-ui, there is nothing to restart.
 #   EGPU_BOOT_WAIT=30                seconds to wait for the card to appear
 #   EGPU_TB_UUID="..."               Thunderbolt unique_id(s) of the enclosure
+#   EGPU_TB_NAME="TBT5"              ...or its Thunderbolt device_name, a shell
+#                                    pattern ("TBT*"). Either one overrides the
+#                                    learned id; if both are set, matching either
+#                                    counts. Names are in
+#                                    /sys/bus/thunderbolt/devices/*/device_name
 #                                    (see /sys/bus/thunderbolt/devices/*/unique_id)
 #   GPU=0000:0a:00.0                 pin the card when there are several
 #
@@ -82,6 +87,7 @@ egpu_require_root "$@"
 EGPU_BOOT_ARGS=${EGPU_BOOT_ARGS:---primary-gpu}
 EGPU_BOOT_WAIT=${EGPU_BOOT_WAIT:-30}
 EGPU_TB_UUID=${EGPU_TB_UUID:-}
+EGPU_TB_NAME=${EGPU_TB_NAME:-}
 CONF=/etc/default/egpu-boot
 STATE_DIR=${EGPU_BOOT_STATE_DIR:-/var/lib/egpu-boot}
 LEARNED=$STATE_DIR/tb-uuids
@@ -94,6 +100,10 @@ say() { echo "egpu-boot: $*"; }
 
 # unique_ids of every Thunderbolt device present right now
 tb_present() { cat "$TB"/*/unique_id 2>/dev/null; }
+
+# device_name of every Thunderbolt peripheral present right now (N-0, the host
+# router, has none worth matching)
+tb_names() { cat "$TB"/*-[1-9]*/device_name 2>/dev/null; }
 
 # unique_ids of the peripherals in the Thunderbolt domain behind the card's
 # root port (the host router, N-0, is not one of them).
@@ -136,7 +146,7 @@ clean)
     else
         say "nothing learned - nothing to remove"
     fi
-    [[ -n $EGPU_TB_UUID ]] && say "note: EGPU_TB_UUID=\"$EGPU_TB_UUID\" is set in $CONF and still applies"
+    [[ -n $EGPU_TB_UUID || -n $EGPU_TB_NAME ]] && say "note: EGPU_TB_UUID/EGPU_TB_NAME is set in $CONF and still applies"
     exit 0
     ;;
 refresh)
@@ -149,7 +159,7 @@ refresh)
             || { echo "egpu-boot: could not write $LEARNED" >&2; exit 1; }
         if [[ -n $old ]]; then say "replaced $old -> $new"; else say "learned: $new"; fi
     fi
-    [[ -n $EGPU_TB_UUID ]] && say "note: EGPU_TB_UUID is set in $CONF and overrides the learned id"
+    [[ -n $EGPU_TB_UUID || -n $EGPU_TB_NAME ]] && say "note: EGPU_TB_UUID/EGPU_TB_NAME is set in $CONF and overrides the learned id"
     exit 0
     ;;
 esac
@@ -167,13 +177,19 @@ fi
 # Is the enclosure connected? Decided from sysfs alone, so a boot without it
 # costs nothing.
 want=$EGPU_TB_UUID
-[[ -z $want && -r $LEARNED ]] && want=$(cat "$LEARNED")
-if [[ -n $want ]]; then
+[[ -z $want && -z $EGPU_TB_NAME && -r $LEARNED ]] && want=$(cat "$LEARNED")
+# shellcheck disable=SC2086
+want=$(echo $want)   # normalise whitespace
+if [[ -n $want || -n $EGPU_TB_NAME ]]; then
     present=$(tb_present)
     found=0
     for u in $want; do grep -qxF "$u" <<<"$present" && found=1; done
+    if [[ -n $EGPU_TB_NAME ]]; then
+        # shellcheck disable=SC2053   # the unquoted pattern is the point
+        while read -r n; do [[ -n $n && $n == $EGPU_TB_NAME ]] && found=1; done < <(tb_names)
+    fi
     if (( ! found )); then
-        say "the enclosure ($want) is not connected - nothing to do"
+        say "the enclosure (${want:+id $want}${want:+${EGPU_TB_NAME:+, }}${EGPU_TB_NAME:+name $EGPU_TB_NAME}) is not connected - nothing to do"
         exit 0
     fi
     say "the enclosure is connected - waiting for the card"
@@ -198,7 +214,7 @@ done
 say "found: $(head -1 <<<"$cand" | cut -d'|' -f1,3 | tr '|' ' ')"
 
 # Learn which enclosure this is, so later boots without it exit at once.
-if [[ -z $EGPU_TB_UUID && ! -s $LEARNED ]] && ids=$(enclosure_ids 2>/dev/null); then
+if [[ -z $EGPU_TB_UUID && -z $EGPU_TB_NAME && ! -s $LEARNED ]] && ids=$(enclosure_ids 2>/dev/null); then
     mkdir -p "$STATE_DIR" && echo "$ids" > "$LEARNED" && say "learned the enclosure: $ids"
 fi
 
