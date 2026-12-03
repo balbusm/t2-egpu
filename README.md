@@ -346,9 +346,43 @@ Do **not** set this globally in the session environment: with the card
 unplugged, every Vulkan application would then have no GPU to enumerate at
 all. Keep it scoped to the launch option of the games that need it.
 
-If that alone does not fix presentation, some DXVK-based Proton versions also
-honour `DXVK_FILTER_DEVICE_NAME="NVIDIA GeForce RTX 4080"` (adjust to your
-card's name) as a lighter-weight alternative that still lets other ICDs load.
+If that alone does not fix presentation, select the card by name instead (below).
+
+### Alternative: pick the card by name
+
+Instead of restricting the loader to one ICD file, you can select the card by its
+**name**. That is handy when the ICD path differs between systems, or when two GPUs
+share one driver (two NVIDIA cards, say) and `VK_DRIVER_FILES` cannot tell them
+apart. The name is the `deviceName` Vulkan reports:
+
+```
+vulkaninfo --summary | grep deviceName
+# deviceName = NVIDIA GeForce RTX 4080
+```
+
+Then, as a Steam launch option (or exported before the app). For DX9/10/11 games
+(DXVK):
+
+```
+DXVK_FILTER_DEVICE_NAME="RTX 4080" %command%
+```
+
+and for DX12 games (vkd3d-proton) add its variable as well:
+
+```
+DXVK_FILTER_DEVICE_NAME="RTX 4080" VKD3D_FILTER_DEVICE_NAME="RTX 4080" %command%
+```
+
+The value is matched as a **substring** of the device name, so a short, distinctive
+part ("RTX 4080") is enough and survives driver-string changes. Both variables are
+read by the Proton components, not by the Vulkan loader, so they only affect
+Proton/Wine games - a native Vulkan application ignores them (use `VK_DRIVER_FILES`
+there). Unlike `VK_DRIVER_FILES`, nothing is hidden from the rest of the system: the other
+ICDs stay loaded, and only the filtered game's D3D layer is narrowed to the matching
+device. The same caveat applies, though: with the card unplugged nothing matches, so
+the game finds no adapter at all and will not start. Keep it in the launch option of
+the games that need it, not in the session environment. The two approaches can be
+combined.
 
 ## Confirmed 2026-08-21
 
