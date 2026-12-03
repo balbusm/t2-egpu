@@ -66,27 +66,10 @@ not by the kernel's PCI scan.
 **Without the enclosure the boot is not delayed.** The enclosure is recognised by
 its Thunderbolt `unique_id`, which is in sysfs from the first second; if it is not
 there the unit exits at once. The id is learned on the first boot with the card
-(`/var/lib/egpu-boot/tb-uuids`; or pin it by hand, see below). After changing the
+(`/var/lib/egpu-boot/tb-uuids`; or set `EGPU_TB_UUID`). After changing the
 enclosure: connect it and run `sudo egpu-boot --refresh` (replaces the learned id,
 errors out if no card / no identifiable enclosure is found, does not bring the card
 up). `sudo egpu-boot --clean` forgets the id.
-
-**Another way to recognise the enclosure: by name.** Instead of the learned id you
-can match the Thunderbolt `device_name` in `/etc/default/egpu-boot`:
-
-```bash
-cat /sys/bus/thunderbolt/devices/*/device_name   # or: boltctl list
-# /etc/default/egpu-boot
-EGPU_TB_NAME="TBT5"        # exact name, or a shell pattern such as "TBT*"
-```
-
-`EGPU_TB_NAME` (and `EGPU_TB_UUID`, which pins the id by hand) override the learned
-id; nothing is learned while either is set, and if both are set, matching either one
-counts. The name is set by the enclosure's firmware and is *not* unique: every unit
-of the same model matches, which is the point if you swap the enclosure for the same
-model (its id changes, its name does not), and a drawback if two such enclosures can
-be connected at once. The dock's name is of no use here - it is never a card.
-
 A failing or hanging bring-up cannot keep the login screen away: the unit only
 orders before the display manager, and times out after 300 s.
 
@@ -346,43 +329,19 @@ Do **not** set this globally in the session environment: with the card
 unplugged, every Vulkan application would then have no GPU to enumerate at
 all. Keep it scoped to the launch option of the games that need it.
 
-If that alone does not fix presentation, select the card by name instead (below).
+If that alone does not fix presentation, some DXVK-based Proton versions also
+honour `DXVK_FILTER_DEVICE_NAME="NVIDIA GeForce RTX 4080"` (adjust to your
+card's name) as a lighter-weight alternative that still lets other ICDs load.
 
-### Alternative: pick the card by name
-
-Instead of restricting the loader to one ICD file, you can select the card by its
-**name**. That is handy when the ICD path differs between systems, or when two GPUs
-share one driver (two NVIDIA cards, say) and `VK_DRIVER_FILES` cannot tell them
-apart. The name is the `deviceName` Vulkan reports:
-
-```
-vulkaninfo --summary | grep deviceName
-# deviceName = NVIDIA GeForce RTX 4080
-```
-
-Then, as a Steam launch option (or exported before the app). For DX9/10/11 games
-(DXVK):
-
-```
-DXVK_FILTER_DEVICE_NAME="RTX 4080" %command%
-```
-
-and for DX12 games (vkd3d-proton) add its variable as well:
+DX12 games run through vkd3d-proton, which has its own filter, by card name as well:
+`VKD3D_FILTER_DEVICE_NAME="RTX 4080"`. The value is matched as a substring of the
+device name (`vulkaninfo --summary | grep deviceName`), so a short part such as
+"RTX 4080" is enough. Use it together with `DXVK_FILTER_DEVICE_NAME` in the launch
+option:
 
 ```
 DXVK_FILTER_DEVICE_NAME="RTX 4080" VKD3D_FILTER_DEVICE_NAME="RTX 4080" %command%
 ```
-
-The value is matched as a **substring** of the device name, so a short, distinctive
-part ("RTX 4080") is enough and survives driver-string changes. Both variables are
-read by the Proton components, not by the Vulkan loader, so they only affect
-Proton/Wine games - a native Vulkan application ignores them (use `VK_DRIVER_FILES`
-there). Unlike `VK_DRIVER_FILES`, nothing is hidden from the rest of the system: the other
-ICDs stay loaded, and only the filtered game's D3D layer is narrowed to the matching
-device. The same caveat applies, though: with the card unplugged nothing matches, so
-the game finds no adapter at all and will not start. Keep it in the launch option of
-the games that need it, not in the session environment. The two approaches can be
-combined.
 
 ## Confirmed 2026-08-21
 

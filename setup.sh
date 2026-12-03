@@ -264,7 +264,6 @@ else
 #EGPU_BOOT_ARGS="--primary-gpu"   # run.sh flags; "--plain" = only bring the card up
 #EGPU_BOOT_WAIT=30                # seconds to wait for the card to appear
 #EGPU_TB_UUID=""                  # enclosure's Thunderbolt unique_id (default: learned)
-#EGPU_TB_NAME=""                  # ...or its device_name, a shell pattern, e.g. "TBT*"
 #GPU=0000:0a:00.0                 # pin the card if there are several
 CONF
         ok "wrote $BCONF (all commented out - defaults apply)"
