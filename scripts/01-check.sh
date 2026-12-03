@@ -6,8 +6,8 @@
 # hard requirement whose absence shows up not as an error but as a machine RESET.
 # This script verifies them before anything touches the hardware.
 #
-# --fix writes ONLY files this package owns (modprobe.d). The kernel cmdline
-# needs a GRUB edit and a reboot, so it is only reported, never changed.
+# --fix writes ONLY files this package owns (modprobe.d). No kernel command
+# line parameters are required, so nothing is checked or changed there.
 #
 # USAGE:
 #   sudo ./scripts/01-check.sh          # report
@@ -274,34 +274,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 6
-hdr "6. Kernel parameters (cmdline)"
-CMD=$(cat /proc/cmdline)
-CMD_CRIT=0
-need_crit="pcie_ports=native pcie_aspm=off pcie_port_pm=off"
-need_warn="thunderbolt.host_reset=0 thunderbolt.clx=0"
-for p in $need_crit; do
-    grep -qw -- "$p" <<<"$CMD" && pass "$p" || { fail "$p - missing from cmdline"; CMD_CRIT=1; }
-done
-for p in $need_warn; do
-    grep -qw -- "$p" <<<"$CMD" && pass "$p" || warn "$p - missing (tunnel stability)"
-done
-if grep -qE 'pci=[^ ]*hpbussize' <<<"$CMD"; then
-    pass "pci=...hpbussize... present"
-    info "$(grep -oE 'pci=[^ ]+' <<<"$CMD")"
-else
-    warn "missing pci=assign-busses,hpbussize=... - bus numbering behind the tunnel"
-fi
-if (( CMD_CRIT )); then
-    info ""
-    info "Target line in /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT):"
-    info "  pcie_ports=native pcie_aspm=off pcie_port_pm=off"
-    info "  pci=assign-busses,hpbussize=0x33,realloc,hpmmiosize=32M,hpmmioprefsize=1M,hpiosize=0"
-    info "  thunderbolt.host_reset=0 thunderbolt.clx=0"
-    info "Then: sudo update-grub && sudo reboot"
-fi
-
-# ---------------------------------------------------------------- 7
-hdr "7. Hardware"
+hdr "6. Hardware"
 #
 # Discovery comes from lib/egpu-lib.sh, which is already sourced at the top of
 # this file. It used to be a fifth private copy here - and one that matched on
@@ -324,8 +297,8 @@ else
                  || info "BAR1 unassigned (normal before the first run.sh)"
 fi
 
-# ---------------------------------------------------------------- 8
-hdr "8. Window module state (matters after a replug)"
+# ---------------------------------------------------------------- 7
+hdr "7. Window module state (matters after a replug)"
 #
 # WHY THIS CHECK EXISTS
 #
@@ -363,7 +336,7 @@ else
     pass "module not loaded - a clean run will load it"
 fi
 
-hdr "9. Package integrity"
+hdr "8. Package integrity"
 #
 # The list used to be written out by hand and had fallen behind: 09-primary-gpu,
 # 10-teardown and lib/egpu-lib.sh were all missing from it, and run.sh execs the
