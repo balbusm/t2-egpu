@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 11-boot.sh - bring the card up at boot, BEFORE the login screen, IF one is
+# egpu-boot.sh - bring the card up at boot, BEFORE the login screen, IF one is
 # connected. Run by egpu-boot.service (installed by setup.sh); `sudo egpu-boot`
 # runs the same thing by hand.
 #
@@ -22,8 +22,16 @@
 #                                            the enclosure is learned from where
 #                                            the card is found
 #
-# The learned ids live in /var/lib/egpu-boot/tb-uuids (delete the file to
-# relearn). EGPU_TB_UUID in the config overrides learning.
+# The learned ids live in /var/lib/egpu-boot/tb-uuids. EGPU_TB_UUID in the config
+# overrides them. Managing the learned id:
+#   sudo egpu-boot --refresh   the enclosure is connected and the card is on the
+#                              bus: REPLACE the learned id with this enclosure's.
+#                              Error (exit 1) if no card is found, or nothing
+#                              identifiable sits behind it. Does not bring the
+#                              card up. Use it after changing the enclosure.
+#   sudo egpu-boot --clean     forget the learned id. The next boot with a card
+#                              learns it again (and waits up to EGPU_BOOT_WAIT s
+#                              once, for any card).
 #
 # What it does, in order:
 #   1. kill switch        "egpu.skip" on the kernel command line -> do nothing
@@ -51,13 +59,23 @@
 # linux line (this boot only), or:  sudo systemctl disable egpu-boot.service
 #
 # USAGE:  sudo egpu-boot            # same as the boot service, by hand
+#         sudo egpu-boot --refresh  # replace the learned enclosure with the connected one
+#         sudo egpu-boot --clean    # forget the learned enclosure
 
 set -uo pipefail
 SELFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/egpu-lib.sh
 source "$SELFDIR/../lib/egpu-lib.sh"
 
-case ${1:-} in -h|--help) egpu_usage "$0"; exit 0 ;; esac
+MODE=boot
+case ${1:-} in
+    "")        ;;
+    -h|--help) egpu_usage "$0"; exit 0 ;;
+    --refresh) MODE=refresh ;;
+    --clean)   MODE=clean ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+esac
+(( $# <= 1 )) || { echo "Too many arguments" >&2; exit 2; }
 
 egpu_require_root "$@"
 
@@ -65,7 +83,7 @@ EGPU_BOOT_ARGS=${EGPU_BOOT_ARGS:---primary-gpu}
 EGPU_BOOT_WAIT=${EGPU_BOOT_WAIT:-30}
 EGPU_TB_UUID=${EGPU_TB_UUID:-}
 CONF=/etc/default/egpu-boot
-STATE_DIR=/var/lib/egpu-boot
+STATE_DIR=${EGPU_BOOT_STATE_DIR:-/var/lib/egpu-boot}
 LEARNED=$STATE_DIR/tb-uuids
 TB=/sys/bus/thunderbolt/devices
 # shellcheck disable=SC1090
@@ -91,6 +109,50 @@ tb_behind_card() {
         done
     done
 }
+
+# The enclosure behind the card that is on the bus now: prints its ids, or an
+# error to stderr and returns 1.
+enclosure_ids() {
+    local ids
+    if [[ -z $(egpu_candidates) ]] || ! egpu_resolve "${GPU:-}" >/dev/null 2>&1; then
+        echo "egpu-boot: no external GPU found - connect and power on the enclosure first" >&2
+        return 1
+    fi
+    ids=$(tb_behind_card | sort -u | tr '\n' ' ')
+    ids=${ids% }
+    if [[ -z $ids ]]; then
+        echo "egpu-boot: found the card ($EGPU_GPU), but no Thunderbolt device behind it to identify" >&2
+        echo "           (is it on a Thunderbolt/USB4 port? see /sys/bus/thunderbolt/devices)" >&2
+        return 1
+    fi
+    printf '%s\n' "$ids"
+}
+
+case $MODE in
+clean)
+    if [[ -e $LEARNED ]]; then
+        old=$(cat "$LEARNED" 2>/dev/null)
+        rm -f "$LEARNED" && say "forgot the enclosure ($old)"
+    else
+        say "nothing learned - nothing to remove"
+    fi
+    [[ -n $EGPU_TB_UUID ]] && say "note: EGPU_TB_UUID=\"$EGPU_TB_UUID\" is set in $CONF and still applies"
+    exit 0
+    ;;
+refresh)
+    new=$(enclosure_ids) || exit 1
+    old=$(tr -s ' \n' ' ' < "$LEARNED" 2>/dev/null || true); old=${old% }
+    if [[ $old == "$new" ]]; then
+        say "already learned: $new - unchanged"
+    else
+        mkdir -p "$STATE_DIR" && echo "$new" > "$LEARNED" \
+            || { echo "egpu-boot: could not write $LEARNED" >&2; exit 1; }
+        if [[ -n $old ]]; then say "replaced $old -> $new"; else say "learned: $new"; fi
+    fi
+    [[ -n $EGPU_TB_UUID ]] && say "note: EGPU_TB_UUID is set in $CONF and overrides the learned id"
+    exit 0
+    ;;
+esac
 
 if grep -qw 'egpu\.skip' /proc/cmdline; then
     say "egpu.skip on the kernel command line - doing nothing"
@@ -136,11 +198,8 @@ done
 say "found: $(head -1 <<<"$cand" | cut -d'|' -f1,3 | tr '|' ' ')"
 
 # Learn which enclosure this is, so later boots without it exit at once.
-if [[ -z $EGPU_TB_UUID && ! -s $LEARNED ]] && egpu_resolve "${GPU:-}" >/dev/null 2>&1; then
-    ids=$(tb_behind_card | sort -u | tr '\n' ' ')
-    if [[ -n $ids ]]; then
-        mkdir -p "$STATE_DIR" && echo "$ids" > "$LEARNED" && say "learned the enclosure: $ids"
-    fi
+if [[ -z $EGPU_TB_UUID && ! -s $LEARNED ]] && ids=$(enclosure_ids 2>/dev/null); then
+    mkdir -p "$STATE_DIR" && echo "$ids" > "$LEARNED" && say "learned the enclosure: $ids"
 fi
 
 # Let the tunnel finish enumerating before the subtree is removed and rescanned.

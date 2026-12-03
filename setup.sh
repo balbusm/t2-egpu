@@ -78,6 +78,7 @@ ROOT=$SELFDIR
 SCRIPTS=$ROOT/scripts
 SETUPDIR=$ROOT/setup
 EXTRAS=$ROOT/setup/extras
+BOOTDIR=$ROOT/boot
 KVER=$(uname -r)
 PROBLEMS=0      # something the script could not do itself
 problem() { PROBLEMS=$((PROBLEMS+1)); bad "$@"; }
@@ -211,7 +212,7 @@ wrapper_text() {
     printf '# Written by egpu-setup. Re-run setup.sh to repoint it if the package moves.\n'
     printf 'exec %q "$@"\n' "$1"
 }
-for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:scripts/11-boot.sh; do
+for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:boot/egpu-boot.sh; do
     name=${pair%%:*}; dest=$CMDDIR/$name; target=$ROOT/${pair#*:}
     if cmp -s <(wrapper_text "$target") "$dest" 2>/dev/null; then
         ok "$dest -> $target"
@@ -240,14 +241,14 @@ BUNIT=/etc/systemd/system/egpu-boot.service
 BCONF=/etc/default/egpu-boot
 if (( SKIP_BOOT )); then
     info "skipped (--skip-boot-service)"
-elif [[ ! -f $EXTRAS/egpu-boot.service ]]; then
-    problem "setup/extras/egpu-boot.service missing from the package"
+elif [[ ! -f $BOOTDIR/egpu-boot.service ]]; then
+    problem "boot/egpu-boot.service missing from the package"
 else
     changed=0
-    if cmp -s "$EXTRAS/egpu-boot.service" "$BUNIT" 2>/dev/null; then ok "$BUNIT is up to date"
+    if cmp -s "$BOOTDIR/egpu-boot.service" "$BUNIT" 2>/dev/null; then ok "$BUNIT is up to date"
     else
         [[ -f $BUNIT && ! -e $BUNIT.orig ]] && cp -a "$BUNIT" "$BUNIT.orig" && info "kept the previous unit as $BUNIT.orig"
-        install -m 0644 -o root -g root "$EXTRAS/egpu-boot.service" "$BUNIT" \
+        install -m 0644 -o root -g root "$BOOTDIR/egpu-boot.service" "$BUNIT" \
             && { ok "installed $BUNIT"; changed=1; } || problem "could not install $BUNIT"
     fi
     (( changed )) && systemctl daemon-reload
@@ -274,7 +275,7 @@ fi
 # ---------------------------------------------------------------- 7
 hdr "7. Permissions"
 n=0
-for f in "$ROOT/run.sh" "$ROOT/setup.sh" "$SCRIPTS"/[0-9]*-*.sh "$SETUPDIR"/[0-9]*-*.sh \
+for f in "$ROOT/run.sh" "$ROOT/setup.sh" "$BOOTDIR/egpu-boot.sh" "$SCRIPTS"/[0-9]*-*.sh "$SETUPDIR"/[0-9]*-*.sh \
          "$EXTRAS/flatpak-nvidia-sync"; do
     [[ -f $f && ! -x $f ]] && chmod +x "$f" && { info "chmod +x ${f#$ROOT/}"; n=$((n+1)); }
 done
