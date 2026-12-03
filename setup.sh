@@ -78,7 +78,7 @@ ROOT=$SELFDIR
 SCRIPTS=$ROOT/scripts
 SETUPDIR=$ROOT/setup
 EXTRAS=$ROOT/setup/extras
-BOOTDIR=$ROOT/boot
+BOOTDIR=$ROOT/setup/boot
 KVER=$(uname -r)
 PROBLEMS=0      # something the script could not do itself
 problem() { PROBLEMS=$((PROBLEMS+1)); bad "$@"; }
@@ -212,7 +212,7 @@ wrapper_text() {
     printf '# Written by egpu-setup. Re-run setup.sh to repoint it if the package moves.\n'
     printf 'exec %q "$@"\n' "$1"
 }
-for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:boot/egpu-boot.sh; do
+for pair in egpu-run:run.sh egpu-setup:setup.sh egpu-boot:setup/boot/egpu-boot.sh; do
     name=${pair%%:*}; dest=$CMDDIR/$name; target=$ROOT/${pair#*:}
     if cmp -s <(wrapper_text "$target") "$dest" 2>/dev/null; then
         ok "$dest -> $target"
@@ -242,7 +242,7 @@ BCONF=/etc/default/egpu-boot
 if (( SKIP_BOOT )); then
     info "skipped (--skip-boot-service)"
 elif [[ ! -f $BOOTDIR/egpu-boot.service ]]; then
-    problem "boot/egpu-boot.service missing from the package"
+    problem "setup/boot/egpu-boot.service missing from the package"
 else
     changed=0
     if cmp -s "$BOOTDIR/egpu-boot.service" "$BUNIT" 2>/dev/null; then ok "$BUNIT is up to date"

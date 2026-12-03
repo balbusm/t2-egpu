@@ -65,7 +65,7 @@
 set -uo pipefail
 SELFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/egpu-lib.sh
-source "$SELFDIR/../lib/egpu-lib.sh"
+source "$SELFDIR/../../lib/egpu-lib.sh"
 
 MODE=boot
 case ${1:-} in
