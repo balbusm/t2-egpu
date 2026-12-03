@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 10-teardown.sh - let go of the card so the cable can be pulled while the
+# 09-teardown.sh - let go of the card so the cable can be pulled while the
 # machine keeps running.
 #
 # UNTESTED. Nothing in this file has been run on this machine. On this platform
@@ -78,12 +78,12 @@
 #
 # USAGE
 #
-#   sudo ./scripts/10-teardown.sh --release    # phase 1, restarts the session
-#   sudo ./scripts/10-teardown.sh --unload     # phase 2, after logging back in
-#   sudo ./scripts/10-teardown.sh --off        # undo --release without unloading:
+#   sudo ./scripts/09-teardown.sh --release    # phase 1, restarts the session
+#   sudo ./scripts/09-teardown.sh --unload     # phase 2, after logging back in
+#   sudo ./scripts/09-teardown.sh --off        # undo --release without unloading:
 #                                      # the card comes back at the next
 #                                      # session restart
-#   ./scripts/10-teardown.sh --status          # who still holds the card
+#   ./scripts/09-teardown.sh --status          # who still holds the card
 #
 # Also reachable as: sudo ./run.sh --release | --unload
 
@@ -118,7 +118,7 @@ esac; done
 # the card tend to have many fds and lose the race reliably: gnome-shell was
 # silently missing from this list until this was rewritten. The same trap is
 # documented at the preflight in 04-window.sh and at section 4 of
-# 08-check-outputs.sh - three times in one package. readlink on each fd has no
+# 07-check-outputs.sh - three times in one package. readlink on each fd has no
 # pipeline at all.
 holders() {
     local card=$1 p n fd t rnode="" found
@@ -195,7 +195,7 @@ if [[ $MODE == off ]]; then
     if [[ -f $IGNORE_RULE ]]; then
         rm -f "$IGNORE_RULE" && ok "removed $IGNORE_RULE"
         udevadm control --reload 2>/dev/null && ok "udev rules reloaded"
-        # Same reason as in 09-primary-gpu.sh --off: a reload only affects future
+        # Same reason as in 08-primary-gpu.sh --off: a reload only affects future
         # events, so without a trigger the tag stays on the live device and the
         # next session still ignores the card.
         udevadm trigger --subsystem-match=drm 2>/dev/null && ok "drm devices retriggered"
@@ -282,10 +282,10 @@ ok "$EGPU_CARD  $EGPU_CARD_BDF  vendor=$EGPU_CARD_VENDOR device=$EGPU_CARD_DEVIC
 hdr "Dropping the primary-GPU override"
 # Pointless once the card is going away, and leaving it in place would point a
 # fresh session at a device that is about to vanish.
-if [[ -x $EGPU_SCRIPTS/09-primary-gpu.sh ]]; then
-    "$EGPU_SCRIPTS/09-primary-gpu.sh" --off | sed 's/^/  /' || warn "could not clear the primary-GPU override"
+if [[ -x $EGPU_SCRIPTS/08-primary-gpu.sh ]]; then
+    "$EGPU_SCRIPTS/08-primary-gpu.sh" --off | sed 's/^/  /' || warn "could not clear the primary-GPU override"
 else
-    warn "missing $EGPU_SCRIPTS/09-primary-gpu.sh"
+    warn "missing $EGPU_SCRIPTS/08-primary-gpu.sh"
 fi
 
 hdr "Tagging the card as ignored"

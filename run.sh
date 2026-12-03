@@ -17,7 +17,7 @@
 #                bridge above the card.
 #   GSP          firmware enabled, then the driver stack is loaded.
 #
-#   primary GPU  --primary-gpu (step 10, 09-primary-gpu.sh). A udev tag making
+#   primary GPU  --primary-gpu (step 10, 08-primary-gpu.sh). A udev tag making
 #                the card mutter's primary GPU, after which applications render
 #                on it natively.
 #
@@ -51,8 +51,9 @@
 # RISK
 #
 # The graphical session stays up, so an unexpected reset costs you unsaved
-# work. GSP with the cap is verified, but on a single machine. The cautious
-# variant that detaches from the session is 07-link-cap-gsp.sh.
+# work. GSP with the cap is verified, but on a single machine. To bring the card
+# up with no session at all, let egpu-boot do it before the login screen
+# (boot/egpu-boot.sh).
 #
 # TOPOLOGY
 #
@@ -123,7 +124,7 @@
 #                                    # Safe at boot though - the card is absent
 #                                    # then, so the udev rule matches nothing.
 #                                    # Recovery and details:
-#                                    #   ./scripts/09-primary-gpu.sh --help
+#                                    #   ./scripts/08-primary-gpu.sh --help
 #                                    #
 #                                    # Needs a session restart to take effect;
 #                                    # combine with --restart-ui.
@@ -149,7 +150,7 @@
 #                                    # the nvidia stack and verify nothing
 #                                    # holds the card. NOW the cable can go.
 #
-# Both delegate to 10-teardown.sh, which explains the reasoning and the
+# Both delegate to 09-teardown.sh, which explains the reasoning and the
 # caveats - including that a replug may need a reboot, and that powering the
 # machine off is simpler if you have nothing running outside the session.
 # UNTESTED.
@@ -209,15 +210,15 @@ unload_stack() {
 # --off USED TO BE PARSED WITH THE REST, and that was a real hole: run.sh
 # itself prints "power-cycle the enclosure, then: sudo $0 --off" after the card
 # falls off the bus, which is precisely the state in which the card is absent.
-# The advice could not be followed. 07-link-cap-gsp.sh had this right all along
-# ("Reverting must ALWAYS work") and this now matches it.
+# The advice could not be followed: reverting must ALWAYS work, so --off is now
+# handled before the card is looked for.
 #
 # WHAT EACH ONE UNDOES:
 #   --reset    the GPU-SELECTION layer only - who composites (step 10).
 #              No driver state whatsoever.
 #   --off      the DRIVER-level configuration: restores the GSP block and
 #              removes the link cap. Ends with "reboot, then run again".
-#   --release  } delegated wholesale to 10-teardown.sh. "exec" keeps this a
+#   --release  } delegated wholesale to 09-teardown.sh. "exec" keeps this a
 #   --unload   } pure front door: one place knows how teardown works.
 
 do_reset() {
@@ -226,10 +227,10 @@ do_reset() {
     local rc=0
     # Compositing first: it is the one that needs root and the one that decides
     # whether the desktop depends on the card at all.
-    if [[ -x $EGPU_SCRIPTS/09-primary-gpu.sh ]]; then
-        "$EGPU_SCRIPTS/09-primary-gpu.sh" --off || rc=1
+    if [[ -x $EGPU_SCRIPTS/08-primary-gpu.sh ]]; then
+        "$EGPU_SCRIPTS/08-primary-gpu.sh" --off || rc=1
     else
-        echo "  ! missing $EGPU_SCRIPTS/09-primary-gpu.sh" >&2; rc=1
+        echo "  ! missing $EGPU_SCRIPTS/08-primary-gpu.sh" >&2; rc=1
     fi
     printf '\n'
     echo "  Compositing returns to the Radeon at the next session restart:"
@@ -272,8 +273,8 @@ do_off() {
 
 for a in "$@"; do case $a in
     -h|--help) egpu_usage "$0"; exit 0 ;;
-    --release) exec "$EGPU_SCRIPTS/10-teardown.sh" --release ;;
-    --unload)  exec "$EGPU_SCRIPTS/10-teardown.sh" --unload ;;
+    --release) exec "$EGPU_SCRIPTS/09-teardown.sh" --release ;;
+    --unload)  exec "$EGPU_SCRIPTS/09-teardown.sh" --unload ;;
     --reset)   do_reset; exit $? ;;
     --off)     do_off;   exit $? ;;
 esac; done
@@ -309,7 +310,7 @@ esac; done
 # It restarts the session - every open window is lost - and switches
 # compositing to the eGPU. That switch is verified working here, but it makes
 # the card a single point of failure for the whole desktop. Recovery, if a
-# session ever does not come back: 09-primary-gpu.sh --help.
+# session ever does not come back: 08-primary-gpu.sh --help.
 #
 # PASSING ANY FLAG SUPPRESSES BOTH DEFAULTS, so explicit invocations stay
 # predictable. That also means the two useful subsets need no extra flags -
@@ -361,7 +362,7 @@ if (( DEFAULTS_APPLIED )); then
     info "Verified here: external monitor 137.9 -> 230 fps, internal 181.1 -> ~150"
     warn "the card becomes a single point of failure for the whole desktop"
     info "Recovery if the desktop does not come back:"
-    info "  Ctrl+Alt+F3, then: sudo $EGPU_SCRIPTS/09-primary-gpu.sh --off"
+    info "  Ctrl+Alt+F3, then: sudo $EGPU_SCRIPTS/08-primary-gpu.sh --off"
     info "  followed by:       sudo systemctl restart gdm"
     info "  or just reboot - the rule lives in /run and the card is absent at boot"
     info ""
@@ -559,8 +560,8 @@ elif (( WANT_GSP )); then warn "GSP requested, but the firmware reports no versi
 else ok "GSP disabled as requested"; fi
 # nvidia_uvm, nvidia_modeset, /dev/nvidia-modeset and nvidia_drm, in that order.
 # The sequence, and why the device node has to be created by hand, are in
-# egpu_load_display_stack: it was written out twice - here and in
-# 07-link-cap-gsp - and getting that node wrong cost a day of debugging.
+# egpu_load_display_stack: it used to be written out twice, and getting that node
+# wrong cost a day of debugging.
 egpu_load_display_stack
 
 sleep 3
@@ -629,16 +630,16 @@ fi
 # starts carrying the whole composited desktop instead of just window buffers.
 # Worth it only if you mostly work on the external monitor - hence opt-in.
 #
-# Must run AFTER the driver is loaded: 09-primary-gpu.sh reads the card's PCI
+# Must run AFTER the driver is loaded: 08-primary-gpu.sh reads the card's PCI
 # IDs from the live device rather than hardcoding them.
 if [[ $PRIMARY_GPU != keep ]]; then
     hdr "10. Compositor's primary GPU (--primary-gpu)"
-    if [[ ! -x $EGPU_SCRIPTS/09-primary-gpu.sh ]]; then
-        warn "missing $EGPU_SCRIPTS/09-primary-gpu.sh - skipping"
+    if [[ ! -x $EGPU_SCRIPTS/08-primary-gpu.sh ]]; then
+        warn "missing $EGPU_SCRIPTS/08-primary-gpu.sh - skipping"
     elif [[ $PRIMARY_GPU == on ]]; then
         # NON-FATAL on purpose: this is an optimisation on top of a card that
         # already works. It must not turn a good bring-up into a failure.
-        if "$EGPU_SCRIPTS/09-primary-gpu.sh" --on; then
+        if "$EGPU_SCRIPTS/08-primary-gpu.sh" --on; then
             (( RESTART_UI )) || {
                 warn "not active yet - it needs a session restart"
                 info "    sudo $0 --restart-ui"
@@ -648,7 +649,7 @@ if [[ $PRIMARY_GPU != keep ]]; then
             warn "could not set the primary GPU - the card is up regardless"
         fi
     else
-        "$EGPU_SCRIPTS/09-primary-gpu.sh" --off || warn "could not remove the primary-GPU override"
+        "$EGPU_SCRIPTS/08-primary-gpu.sh" --off || warn "could not remove the primary-GPU override"
     fi
 fi
 
@@ -657,8 +658,8 @@ if (( RESTART_UI )); then
 fi
 
 hdr "DONE"
-echo "  Check outputs later:  sudo $EGPU_SCRIPTS/08-check-outputs.sh --force"
-echo "  Who composites:       $EGPU_SCRIPTS/09-primary-gpu.sh --status"
+echo "  Check outputs later:  sudo $EGPU_SCRIPTS/07-check-outputs.sh --force"
+echo "  Who composites:       $EGPU_SCRIPTS/08-primary-gpu.sh --status"
 echo "  GPU selection reset:  sudo $0 --reset"
 echo "  Restart the session:  sudo $0 --restart-ui"
 echo "  Revert to no-GSP:     sudo $0 --off"

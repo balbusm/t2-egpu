@@ -75,7 +75,9 @@ egpu_ancestors() {
         par=$(dirname "$(readlink -f "$cur" 2>/dev/null)" 2>/dev/null) || return
         pb=$(basename "$par")
         [[ $pb =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] || return 0
-        printf '%s\n' "$pb"
+        # A caller that stops reading early ("| head -1") closes the pipe; that is
+        # not an error worth a "Broken pipe" line in every log.
+        printf '%s\n' "$pb" 2>/dev/null || return 0
         cur=$par
     done
 }
@@ -907,8 +909,8 @@ egpu_load_display_stack() {
         && ok "nvidia_drm modeset=1 fbdev=1" || warn "nvidia_drm failed"
 }
 
-# The udev rule that hands mutter a tag for the card. 09-primary-gpu and
-# 10-teardown wrote byte-identical matcher lines differing only in the tag.
+# The udev rule that hands mutter a tag for the card. 08-primary-gpu and
+# 09-teardown wrote byte-identical matcher lines differing only in the tag.
 #
 # egpu_nv_card must have run.  $1 file, $2 tag, $3.. extra comment lines.
 egpu_write_mutter_tag_rule() {

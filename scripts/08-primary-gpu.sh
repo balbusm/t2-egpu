@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 09-primary-gpu.sh - make the eGPU the compositor's PRIMARY GPU, so the monitor
+# 08-primary-gpu.sh - make the eGPU the compositor's PRIMARY GPU, so the monitor
 # on the card is driven without crossing the Thunderbolt tunnel at all.
 #
 # READ THIS BEFORE RUNNING IT. This is the one script in the package that can
@@ -109,10 +109,10 @@
 #
 # USAGE
 #
-#   sudo ./scripts/09-primary-gpu.sh --on             # this boot only (rule in /run)
-#   sudo ./scripts/09-primary-gpu.sh --on --persist   # survives reboot (rule in /etc)
-#   sudo ./scripts/09-primary-gpu.sh --off            # remove from BOTH locations
-#   ./scripts/09-primary-gpu.sh --status              # what is installed and whether it
+#   sudo ./scripts/08-primary-gpu.sh --on             # this boot only (rule in /run)
+#   sudo ./scripts/08-primary-gpu.sh --on --persist   # survives reboot (rule in /etc)
+#   sudo ./scripts/08-primary-gpu.sh --off            # remove from BOTH locations
+#   ./scripts/08-primary-gpu.sh --status              # what is installed and whether it
 #                                            # survives a reboot
 #
 # Neither --on nor --off takes effect until the session restarts. Nothing
