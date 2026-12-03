@@ -13,6 +13,8 @@
 #   sudo ./scripts/01-check.sh          # report
 #   sudo ./scripts/01-check.sh --fix    # + write the missing modprobe.d file
 #   ./scripts/01-check.sh --quiet       # exit code only (0 = ready)
+#   ./scripts/01-check.sh --from-setup  # as setup.sh calls it: no "Next:" / "fix it with" hints,
+#                                       # setup.sh says those itself, once
 #
 # EXIT CODE: 0 = everything critical is in place, 1 = something critical is missing.
 
@@ -23,10 +25,11 @@ source "$SELFDIR/../lib/egpu-lib.sh"
 egpu_resolve "${GPU:-}" >/dev/null 2>&1 || true
 
 
-FIX=0; QUIET=0
+FIX=0; QUIET=0; FROM_SETUP=0
 for a in "$@"; do case $a in
     --fix)   FIX=1 ;;
     --quiet) QUIET=1 ;;
+    --from-setup) FROM_SETUP=1 ;;
     -h|--help) egpu_usage "$0"; exit 0 ;;
     *) echo "Unknown argument: $a" >&2; exit 2 ;;
 esac; done
@@ -129,6 +132,12 @@ if modprobe --dry-run --show-depends nvidia 2>/dev/null | grep -q '^install /bin
 else
     nvfail "nvidia autoload is NOT blocked"
     info "the driver can bind before the cap = machine reset"
+    if [[ -n $(modinfo -F softdep nvidia 2>/dev/null) ]]; then
+        # kmod skips a module's "install" command when the module has a softdep,
+        # so no modprobe.d line can fix this. See setup/01-patch-nvidia-softdep.sh.
+        info "CAUSE: nvidia.ko declares a softdep, and kmod then ignores 'install'"
+        info "       fix: sudo egpu-setup   (rebuilds the module without it)"
+    fi
     (( IS_NVIDIA )) && MOD_CRIT=1
 fi
 
@@ -199,6 +208,7 @@ if [[ $dpm == "NVreg_DynamicPowerManagement=0" ]]; then
 else
     warn "DynamicPowerManagement: ${dpm:-not set}, we want =0"
     info "D3cold over Thunderbolt is a known way to get 'fallen off the bus'"
+    MOD_FIXABLE=1
 fi
 
 # 4d. Is ReBAR disabled?
@@ -206,6 +216,7 @@ if grep -q 'NVreg_EnableResizableBar=0' <<<"$NV_PLAN"; then
     pass "effective NVreg_EnableResizableBar=0"
 else
     warn "NVreg_EnableResizableBar not set to 0"
+    MOD_FIXABLE=1
 fi
 
 info ""
@@ -226,63 +237,19 @@ done
 #      parameter. A name like "egpu-00-*.conf" sorts early and would lose to
 #      any "zz-*.conf" already present - which is exactly what happened here.
 if (( MOD_CRIT || MOD_FIXABLE )); then
-    CANON=$MODPROBE_D/zzzz-egpu-package.conf
+    CANON=$EGPU_MODPROBE_CANON
     if (( FIX )); then
-        # 1. comment out conflicting modeset=0 lines in other files
-        # Matches modeset=0 OR fbdev=0. The old pattern only caught modeset,
-        # which meant a line like "options nvidia_drm fbdev=0" survived --fix
-        # untouched and kept the framebuffer device off with nothing reporting it.
-        while read -r f; do
-            [[ -z $f || $f == "$CANON" ]] && continue
-            cp -a "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)"
-            # Delimiter is @ and the expression is ERE, both on purpose. Written
-            # as BRE with a | delimiter, the alternation "\|" collides with the
-            # delimiter itself: sed reads it as an escaped @-style separator and
-            # the substitution silently matches nothing. It looks like it worked.
-            sed -E -i 's@^(options nvidia_drm .*(modeset|fbdev)=0.*)$@# disabled by 01-check.sh --fix: conflicted with the canonical file\n#\1@' "$f"
-            pass "neutralised conflicting modeset=0/fbdev=0 in $(basename "$f")"
-        done < <(grep -lsE 'options nvidia_drm .*(modeset|fbdev)=0' "$MODPROBE_D"/*.conf 2>/dev/null)
-
-        # 2. write our file under a name that sorts last
-        cat > "$CANON" <<'EOF'
-# Written by 01-check.sh --fix. Do not rename to something that sorts earlier:
-# modprobe concatenates /etc/modprobe.d alphabetically and the kernel takes the
-# LAST repeated parameter, so this file has to come after everything else.
-#
-# The card is hot-plugged. The driver MUST NOT bind before the BARs are
-# assigned and before the PCIe link-speed cap is applied - that combination
-# resets the machine.
-#
-#   blacklist          closes the modalias path (udev matching on PCI ID)
-#   install /bin/false also closes loading by name and as a dependency
-#
-# Deliberate load: modprobe --ignore-install <module>
-blacklist nvidia
-blacklist nvidia_drm
-blacklist nvidia_modeset
-blacklist nvidia_uvm
-install nvidia /bin/false
-install nvidia_drm /bin/false
-install nvidia_modeset /bin/false
-
-# KMS on - required for output from the card's own connectors. fbdev is stated
-# too, even though 1 is the driver default: modprobe.d is concatenated and the
-# kernel takes the last repeated value, so being explicit here is what makes the
-# effective configuration deterministic on a system with older leftovers.
-options nvidia_drm modeset=1 fbdev=1
-
-# No D3cold over the tunnel: it is a known way to get "fallen off the bus".
-# This does not block P-states; the card still idles at P8 once GSP runs.
-options nvidia NVreg_DynamicPowerManagement=0
-
-# ReBAR off - resizing fails when bridge windows are tight.
-options nvidia NVreg_EnableResizableBar=0
-EOF
+        # 1. comment out conflicting modeset=0 / fbdev=0 lines in other files
+        while read -r name; do
+            pass "neutralised conflicting modeset=0/fbdev=0 in $name"
+        done < <(egpu_neutralise_modprobe_conflicts)
+        # 2. write our file under a name that sorts last (text: lib/egpu-lib.sh)
+        egpu_modprobe_canon_text > "$CANON"
         pass "wrote $CANON"
         info "re-run this check to confirm: sudo $0"
     else
         info ""
-        info "Fix: sudo $0 --fix"
+        info "Fix: sudo $0 --fix        (or the whole setup: sudo egpu-setup)"
         info "  - comments out conflicting 'options nvidia_drm modeset=0/fbdev=0' lines"
         info "  - writes $CANON, named so it sorts last"
     fi
@@ -409,12 +376,21 @@ hdr "9. Package integrity"
 # rather than from this script's own directory, which is scripts/ and no longer
 # the same thing.
 [[ -x $EGPU_ROOT/run.sh ]] && pass "run.sh" || fail "run.sh - missing or not executable"
+[[ -x $EGPU_ROOT/setup.sh ]] && pass "setup.sh" || fail "setup.sh - missing or not executable"
 for f in 01-check.sh 02-devices.sh 03-build-module.sh 04-window.sh \
          05-load-driver.sh 06-bar-fallback.sh 07-link-cap-gsp.sh 08-check-outputs.sh \
          09-primary-gpu.sh 10-teardown.sh; do
     [[ -x $EGPU_SCRIPTS/$f ]] && pass "scripts/$f" || fail "scripts/$f - missing or not executable"
 done
-for f in lib/egpu-lib.sh module/egpu_rp_window.c module/Makefile; do
+# setup/ is called by setup.sh, not by run.sh.
+[[ -f $EGPU_ROOT/setup/01-patch-nvidia-softdep.sh ]] || fail "setup/01-patch-nvidia-softdep.sh - missing"
+shopt -s nullglob
+for f in "$EGPU_ROOT"/setup/[0-9]*-*.sh; do
+    [[ -x $f ]] && pass "setup/$(basename "$f")" || fail "setup/$(basename "$f") - present but not executable"
+done
+shopt -u nullglob
+for f in lib/egpu-lib.sh module/egpu_rp_window.c module/Makefile \
+         setup/extras/flatpak-nvidia-sync setup/extras/flatpak-nvidia-sync.service; do
     [[ -f $EGPU_ROOT/$f ]] && pass "$f" || fail "$f - missing"
 done
 shopt -s nullglob
@@ -424,16 +400,20 @@ done
 shopt -u nullglob
 
 # ---------------------------------------------------------------- summary
+# One name for the bring-up command everywhere: egpu-run once setup.sh has
+# installed it, the script path before that.
+if command -v egpu-run >/dev/null 2>&1; then RUNCMD="sudo egpu-run"
+else RUNCMD="sudo $EGPU_ROOT/run.sh"; fi
 say ""
 say "==================================================================="
 if (( CRIT )); then
     say " RESULT: $CRIT critical failure(s), $WARN warning(s)"
-    say " Do NOT run ./run.sh while critical items are unresolved."
-    (( FIX )) || say " Some of this can be fixed: sudo $0 --fix"
+    say " Do NOT run $RUNCMD while critical items are unresolved."
+    (( FIX || FROM_SETUP )) || say " Most of this can be fixed: sudo egpu-setup   (or just /etc: sudo $0 --fix)"
     say "==================================================================="
     exit 1
 fi
 say " RESULT: ready to run ($WARN warning(s))"
-say " Next: sudo ./run.sh"
+(( FROM_SETUP )) || say " Next: $RUNCMD"
 say "==================================================================="
 exit 0

@@ -65,40 +65,9 @@ echo "=== log: $EGPU_LOG ==="
 # ---------------------------------------------------------------- 1
 echo
 echo "=== 1. Shadowing the udev rule 71-nvidia.rules ==="
-# This OVERWRITES a file under /etc, and the content below is Ubuntu-specific
-# (ub-device-create, nvidia-persistenced). Keep one backup of whatever was there
-# before, once, so an existing hand-edited rule is recoverable. Not on every run:
-# this script runs on every bring-up and would otherwise bury the original under
-# copies of its own output.
-if [[ -f $UDEV_RULE && ! -f $UDEV_RULE.orig ]]; then
-    cp -a "$UDEV_RULE" "$UDEV_RULE.orig" \
-        && echo "  kept the previous file as $UDEV_RULE.orig"
-fi
-cat > "$UDEV_RULE" <<'EOF'
-# Shadows /lib/udev/rules.d/71-nvidia.rules for a Thunderbolt eGPU.
-#
-# REMOVED relative to the original:
-#   RUN+="/sbin/modprobe nvidia-modeset"   - hangs during initialisation
-#   RUN+="/sbin/modprobe nvidia-drm"       - "[nvidia-drm] Loading driver" = hang
-#   RUN+="/sbin/modprobe nvidia-uvm"       - not needed for nvidia-smi
-#
-# CHANGED: power/control "auto" -> "on". Runtime PM puts the eGPU into D3cold,
-# which over Thunderbolt is a known source of hangs.
-
-# Tag for logind (LP: #1365336)
-SUBSYSTEM=="pci", ATTRS{vendor}=="0x10de", DRIVERS=="nvidia", TAG+="seat", TAG+="master-of-seat"
-
-# nvidia-persistenced
-ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", TAG+="systemd", ENV{SYSTEMD_WANTS}="nvidia-persistenced.service"
-
-# /dev/nvidia* nodes
-ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", RUN+="/sbin/ub-device-create"
-ACTION=="add", DEVPATH=="/module/nvidia_uvm", SUBSYSTEM=="module", RUN+="/sbin/ub-device-create"
-
-# Runtime PM DISABLED for NVIDIA devices (the original set "auto")
-ACTION=="bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x03[0-9]*", TEST=="power/control", ATTR{power/control}="on"
-ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x040300", TEST=="power/control", ATTR{power/control}="on"
-EOF
+# The rule itself lives in lib/egpu-lib.sh (egpu_write_udev_rule), shared with
+# setup.sh. It keeps one backup of any previous file as 71-nvidia.rules.orig.
+egpu_write_udev_rule "$UDEV_RULE"
 echo "  wrote $UDEV_RULE"
 udevadm control --reload && echo "  udev reloaded"
 

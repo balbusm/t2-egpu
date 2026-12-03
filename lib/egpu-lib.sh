@@ -248,6 +248,124 @@ egpu_require_root() {
 # Print a script's header comment block as its --help text.
 egpu_usage() { awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$1"; }
 
+# ---------------------------------------------------------------- udev rule
+#
+# Shared by 05-load-driver.sh (every bring-up) and setup.sh (once, with no card
+# attached), so the rule has ONE definition. Needs root. Does not reload udev.
+EGPU_UDEV_RULE=/etc/udev/rules.d/71-nvidia.rules
+
+# This OVERWRITES a file under /etc, and the content below is Ubuntu-specific
+# (ub-device-create, nvidia-persistenced). Keep one backup of whatever was there
+# before, once, so an existing hand-edited rule is recoverable. Not on every run:
+# it is called on every bring-up and would otherwise bury the original under
+# copies of its own output.
+egpu_write_udev_rule() {
+    local rule=${1:-$EGPU_UDEV_RULE}
+    if [[ -f $rule && ! -f $rule.orig ]]; then
+        cp -a "$rule" "$rule.orig" \
+            && echo "  kept the previous file as $rule.orig"
+    fi
+    egpu_udev_rule_text > "$rule"
+}
+
+# The rule's text alone, so a caller can compare it with what is installed
+# (cmp -s <(egpu_udev_rule_text) "$EGPU_UDEV_RULE") and leave a correct file
+# untouched.
+egpu_udev_rule_text() {
+    cat <<'EOF'
+# Shadows /lib/udev/rules.d/71-nvidia.rules for a Thunderbolt eGPU.
+#
+# REMOVED relative to the original:
+#   RUN+="/sbin/modprobe nvidia-modeset"   - hangs during initialisation
+#   RUN+="/sbin/modprobe nvidia-drm"       - "[nvidia-drm] Loading driver" = hang
+#   RUN+="/sbin/modprobe nvidia-uvm"       - not needed for nvidia-smi
+#
+# CHANGED: power/control "auto" -> "on". Runtime PM puts the eGPU into D3cold,
+# which over Thunderbolt is a known source of hangs.
+
+# Tag for logind (LP: #1365336)
+SUBSYSTEM=="pci", ATTRS{vendor}=="0x10de", DRIVERS=="nvidia", TAG+="seat", TAG+="master-of-seat"
+
+# nvidia-persistenced
+ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", TAG+="systemd", ENV{SYSTEMD_WANTS}="nvidia-persistenced.service"
+
+# /dev/nvidia* nodes
+ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", RUN+="/sbin/ub-device-create"
+ACTION=="add", DEVPATH=="/module/nvidia_uvm", SUBSYSTEM=="module", RUN+="/sbin/ub-device-create"
+
+# Runtime PM DISABLED for NVIDIA devices (the original set "auto")
+ACTION=="bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x03[0-9]*", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x040300", TEST=="power/control", ATTR{power/control}="on"
+EOF
+}
+
+# ------------------------------------------------------- modprobe.d canon
+#
+# The one file this package owns in /etc/modprobe.d. Shared by 01-check.sh --fix
+# and setup.sh. The NAME is part of the contract: modprobe concatenates the
+# directory alphabetically and the kernel takes the last repeated parameter, so
+# it has to sort after everything else.
+EGPU_MODPROBE_D=/etc/modprobe.d
+EGPU_MODPROBE_CANON=$EGPU_MODPROBE_D/zzzz-egpu-package.conf
+
+egpu_modprobe_canon_text() {
+    cat <<'EOF'
+# Written by 01-check.sh --fix / setup.sh. Do not rename to something that sorts
+# earlier: modprobe concatenates /etc/modprobe.d alphabetically and the kernel
+# takes the LAST repeated parameter, so this file has to come after everything
+# else.
+#
+# The card is hot-plugged. The driver MUST NOT bind before the BARs are
+# assigned and before the PCIe link-speed cap is applied - that combination
+# resets the machine.
+#
+#   blacklist          closes the modalias path (udev matching on PCI ID)
+#   install /bin/false also closes loading by name and as a dependency
+#                      (NOT if the module carries a softdep - kmod then skips
+#                      the install command. setup/01-patch-nvidia-softdep.sh
+#                      removes the one nvidia 620.x ships.)
+#
+# Deliberate load: modprobe --ignore-install <module>
+blacklist nvidia
+blacklist nvidia_drm
+blacklist nvidia_modeset
+blacklist nvidia_uvm
+install nvidia /bin/false
+install nvidia_drm /bin/false
+install nvidia_modeset /bin/false
+
+# KMS on - required for output from the card's own connectors. fbdev is stated
+# too, even though 1 is the driver default: modprobe.d is concatenated and the
+# kernel takes the last repeated value, so being explicit here is what makes the
+# effective configuration deterministic on a system with older leftovers.
+options nvidia_drm modeset=1 fbdev=1
+
+# No D3cold over the tunnel: it is a known way to get "fallen off the bus".
+# This does not block P-states; the card still idles at P8 once GSP runs.
+options nvidia NVreg_DynamicPowerManagement=0
+
+# ReBAR off - resizing fails when bridge windows are tight.
+options nvidia NVreg_EnableResizableBar=0
+EOF
+}
+
+# Comment out "options nvidia_drm ... modeset=0 / fbdev=0" in every OTHER file.
+# Matches fbdev=0 as well as modeset=0: the old pattern caught only modeset, so
+# "options nvidia_drm fbdev=0" survived --fix and kept the framebuffer device
+# off with nothing reporting it. Delimiter is @ and the expression is ERE, both
+# on purpose: as BRE with a | delimiter the alternation collides with the
+# delimiter and the substitution silently matches nothing - it looks like it
+# worked. Prints the basename of each file it changed.
+egpu_neutralise_modprobe_conflicts() {
+    local f
+    while read -r f; do
+        [[ -z $f || $f == "$EGPU_MODPROBE_CANON" ]] && continue
+        cp -a "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)"
+        sed -E -i 's@^(options nvidia_drm .*(modeset|fbdev)=0.*)$@# disabled by egpu-setup: conflicted with the canonical file\n#\1@' "$f"
+        basename "$f"
+    done < <(grep -lsE '^options nvidia_drm .*(modeset|fbdev)=0' "$EGPU_MODPROBE_D"/*.conf 2>/dev/null)   # ^ : same anchor as the sed, so a line already commented out is not matched again
+}
+
 # ---------------------------------------------------------------- logging
 #
 # ONE timestamp per RUN, not per script. run.sh exports EGPU_STAMP, so a single

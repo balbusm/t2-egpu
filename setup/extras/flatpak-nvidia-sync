@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Installs the Flatpak NVIDIA extensions (GL + GL32) matching the host's NVIDIA
+# driver version and (by default) removes old, non-matching ones.
+#
+# Usage: flatpak-nvidia-sync [--dry-run] [--keep-old] [--remote NAME]
+set -euo pipefail
+
+REMOTE=flathub
+BRANCH=1.4
+DRY=0
+KEEP_OLD=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)  DRY=1 ;;
+    --keep-old) KEEP_OLD=1 ;;
+    --remote)   REMOTE="${2:?missing remote name}"; shift ;;
+    -h|--help)  sed -n '2,5p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+run() { if ((DRY)); then echo "[dry-run] $*"; else "$@"; fi; }
+
+# Host driver version. Order of detection:
+#  1) /proc/driver/nvidia/version - module loaded (Flatpak itself picks the
+#     extension based on this),
+#  2) modinfo - module installed for the running kernel but not loaded (e.g.
+#     blocked in modprobe.d for an eGPU); the version will be the same once loaded,
+#  3) nvidia-smi.
+VER=""
+valid() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)+$ ]]; }
+if [[ -r /proc/driver/nvidia/version ]]; then
+  VER=$(grep -oP 'Module\s+\K[0-9]+(\.[0-9]+)+' /proc/driver/nvidia/version | head -n1 || true)
+fi
+if ! valid "$VER"; then
+  VER=$(modinfo -F version nvidia 2>/dev/null | head -n1 || true)
+fi
+if ! valid "$VER" && command -v nvidia-smi >/dev/null; then
+  VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1 || true)
+fi
+valid "$VER" || VER=""
+[[ -n "${VER:-}" ]] || { echo "Could not detect the NVIDIA driver version (no module for this kernel?)." >&2; exit 1; }
+
+SUFFIX="nvidia-${VER//./-}"
+GL="org.freedesktop.Platform.GL.${SUFFIX}"
+GL32="org.freedesktop.Platform.GL32.${SUFFIX}"
+echo "Host driver: $VER  ->  $GL / $GL32 (branch $BRANCH)"
+
+installed=$(flatpak list --columns=application,branch | awk -v b="$BRANCH" '$2==b{print $1}')
+missing=()
+for ext in "$GL" "$GL32"; do
+  grep -qx "$ext" <<<"$installed" || missing+=("$ext")
+done
+
+if ((${#missing[@]})); then
+  available=$(flatpak remote-ls "$REMOTE" --columns=application 2>/dev/null || true)
+  for ext in "${missing[@]}"; do
+    if ! grep -qx "$ext" <<<"$available"; then
+      echo "ERROR: $ext is not available in '$REMOTE' yet (Flathub can lag behind)." >&2
+      echo "Try again later; the old extensions were left untouched." >&2
+      exit 3
+    fi
+  done
+  echo "Installing: ${missing[*]}"
+  # NAME//BRANCH, with two slashes: the middle field is the ARCH, so the
+  # one-slash form "NAME/1.4" asks for architecture "1.4" and flatpak answers
+  # "Nothing matches". Empty arch = the host's.
+  refs=(); for ext in "${missing[@]}"; do refs+=("$ext//$BRANCH"); done
+  run flatpak install --system --noninteractive -y "$REMOTE" "${refs[@]}"
+else
+  echo "Extensions already installed."
+fi
+
+if ((KEEP_OLD == 0)); then
+  old=$(grep -E '^org\.freedesktop\.Platform\.GL(32)?\.nvidia-' <<<"$installed" | grep -vxF -e "$GL" -e "$GL32" || true)
+  if [[ -n "$old" ]]; then
+    echo "Removing old: $(tr '\n' ' ' <<<"$old")"
+    # shellcheck disable=SC2086
+    run flatpak uninstall --system --noninteractive -y $old
+  fi
+fi
+echo "Done."
