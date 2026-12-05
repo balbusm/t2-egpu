@@ -1,12 +1,27 @@
 [Unit]
 Description=Bring up the external GPU before the login screen, if one is connected
-# bolt authorises the enclosure, which is what creates the PCIe tunnel. It is
-# D-Bus activated and would not be started by "After=" alone.
+# EARLY START. The unit blocks the display manager, so every second it starts
+# earlier is a second off the login screen. The enclosure is authorised by the
+# firmware (authflags "boot") and the card is on the PCIe bus ~1 s after the kernel
+# starts, so nothing here needs basic.target. DefaultDependencies=no drops that
+# dependency; the unit starts as soon as the root filesystem is writable and udev
+# has finished its coldplug (so the rescan does not race with the coldplug events).
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-udevd.service systemd-udev-trigger.service
+# bolt is still wanted, but NOT waited for. If the enclosure is not pre-authorised,
+# egpu-boot's own wait for the card (EGPU_BOOT_WAIT) covers the time until bolt
+# has authorised it.
 Wants=bolt.service
-After=bolt.service systemd-udevd.service local-fs.target
+# The nvidia stack must not come up before the link speed cap is applied, and
+# nvidia-persistenced can pull the driver in. Ordering only - harmless if the
+# service does not exist or is not enabled.
+Before=nvidia-persistenced.service
 # The login screen must find the card already up. This is ordering only: if the
 # unit fails or times out, the display manager still starts.
 Before=display-manager.service
+# Needed by hand because DefaultDependencies=no omits them: stop cleanly at shutdown.
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
 Type=oneshot
