@@ -85,9 +85,12 @@ If a boot ever hangs there: at GRUB press `e` and append `egpu.skip` to the
 To let go of the card again without rebooting:
 
 ```bash
-sudo ./run.sh --release    # compositor lets go, session restarts
+sudo ./run.sh --release    # compositor lets go, device nodes become root-only,
+                           # session restarts (new windows cannot grab the card)
                            # THE CABLE IS NOT SAFE TO PULL YET
 sudo ./run.sh --unload     # after logging back in - now it is
+# ...pull the cable, later plug it back in, then simply:
+sudo ./run.sh              # no reboot, no other step
 ```
 
 On a new machine, or after reinstalling, **always start with `setup.sh`**.
@@ -148,7 +151,7 @@ from any path and under any directory name.
 | `scripts/06-bar-fallback.sh` | **fallback** — `05` calls it only if BAR1 came out unassigned |
 | `scripts/07-check-outputs.sh` | card outputs and whether GSP really started. Read-only |
 | `scripts/08-primary-gpu.sh` | **opt-in, verified working.** Make the card the compositor's *primary* GPU via a udev tag, so the monitor on it needs no tunnel round trip. Measured: external **137.9 → 230 fps**, internal **181.1 → ~150** — the cost moves, it does not vanish. Applications then land on the card with no offload variables at all. `--on` is this-boot-only, `--on --persist` survives reboot, `--off` clears both. `run.sh` runs it as *its own* step 10, only with `--primary-gpu` — that number is run.sh's internal step, not this file's position |
-| `scripts/09-teardown.sh` | **untested.** Let go of the card so the cable can be pulled with the machine running. `--release` (drop GPU selection, tag the card `mutter-device-ignore`, restart the session — the cable is *not* safe yet), then `--unload` (unload the stack, verify nothing holds it — now it is). `--off` undoes `--release`, `--status` shows who holds the card. Reachable as `run.sh --release` / `--unload` |
+| `scripts/09-teardown.sh` | Let go of the card so the cable can be pulled with the machine running. `--release` (drop GPU selection, tag the card `mutter-device-ignore`, make its device nodes root-only so nothing started afterwards can grab it, restart the session — the cable is *not* safe yet), then `--unload` (end anything still holding the card, unload the stack, verify — now it is). Plug the cable back in and a plain `run.sh` brings the card back, no reboot. `--off` undoes `--release`, `--status` shows who holds the card. Reachable as `run.sh --release` / `--unload` |
 | `boot/egpu-boot.sh` | **boot-time bring-up ("cold-hot" start).** Run by `egpu-boot.service`, or by hand as `sudo egpu-boot`. Ordered before the display manager. Kill switch, "already up" check, recognises the enclosure by its Thunderbolt id (no enclosure: exits at once), waits up to 30 s for the card, then `run.sh --primary-gpu`. `--refresh` / `--clean` manage the learned enclosure id; `egpu-boot.service` sits next to it in `boot/`. Configured by the optional `/etc/default/egpu-boot` |
 | `setup/01-patch-nvidia-softdep.sh` | **called by `setup.sh`, never by `run.sh`.** Remove `MODULE_SOFTDEP` from the nvidia DKMS source and rebuild, so `install nvidia /bin/false` works again. Does nothing when already right; `--force` rebuilds anyway, `--all-kernels` covers every kernel dkms has the module for. `setup.sh` calls it |
 | `extras/` | `flatpak-nvidia-sync` and its systemd unit. Installs the Flatpak `org.freedesktop.Platform.GL/GL32.nvidia-<version>` extensions that match the host driver, at boot, and removes old ones - a Flatpak app needs the extension for exactly the host's driver version. `setup.sh` copies them to `/usr/local/bin` and `/etc/systemd/system` (root-owned, because systemd runs the script as root), enables the unit and starts it once |

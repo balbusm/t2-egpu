@@ -200,7 +200,14 @@ printf "  TO RESTORE: sudo setpci -s %s %x.L=%s\n" "$DEV" "$entry_off" "$old"
 echo
 echo "=== 3. Removing the Thunderbolt subtree ($TB) ==="
 mark "BEFORE remove $TB"
-[[ -d /sys/bus/pci/devices/$TB ]] && { echo 1 > /sys/bus/pci/devices/$TB/remove; sleep 3; echo "  removed"; }
+[[ -d /sys/bus/pci/devices/$TB ]] && {
+    echo 1 > /sys/bus/pci/devices/$TB/remove
+    # remove is synchronous, but let the subtree settle: gone, then 0.3 s quiet
+    # (3 s at most - the old fixed delay).
+    egpu_wait_until 3 test ! -d /sys/bus/pci/devices/$TB
+    egpu_wait_pci_quiet 3 3
+    echo "  removed"
+}
 mark "AFTER remove $TB"
 
 # ---------------------------------------------------------------- 4
@@ -241,7 +248,17 @@ fi
 echo "  path: $RESCAN"
 mark "BEFORE rescan of the secondary bus"
 echo 1 > "$RESCAN"
-sleep 6
+# Until the card is back with BAR1 assigned, then 1 s with no new PCI devices
+# (its audio function, the enclosure's USB controller). 6 s at most - the old
+# fixed delay - so a failed rescan is reported exactly as before.
+bar1_assigned() {
+    local b
+    [[ -d /sys/bus/pci/devices/$DEV ]] || return 1
+    b=$(egpu_bar_base "$DEV" 1) || return 1
+    [[ -n $b && $b != 0x0000000000000000 ]]
+}
+egpu_wait_until 6 bar1_assigned
+egpu_wait_pci_quiet 3 10
 mark "AFTER rescan of the secondary bus"
 
 # ---------------------------------------------------------------- 6

@@ -150,10 +150,13 @@
 #                                    # the nvidia stack and verify nothing
 #                                    # holds the card. NOW the cable can go.
 #
-# Both delegate to 09-teardown.sh, which explains the reasoning and the
-# caveats - including that a replug may need a reboot, and that powering the
-# machine off is simpler if you have nothing running outside the session.
-# UNTESTED.
+#   sudo ./run.sh                    # after plugging the cable back in: that is
+#                                    # all. It clears the ignore tag that
+#                                    # --release left behind, brings the card up
+#                                    # and restarts the session. No reboot.
+#
+# Both delegate to 09-teardown.sh, which explains the reasoning. Powering the
+# machine off is still simpler if you have nothing running outside the session.
 #   sudo ./run.sh --restart-ui       # also restart the session, so the
 #                                   # compositor picks up the card:
 #                                   #   card already up -> restart only
@@ -394,6 +397,16 @@ fi
 # compositor comes back and still finds no GPU. The card has to be up first,
 # which is why the restart then happens at the very end of this script.
 
+# ---------- STALE ignore tag from --release ----------
+# After release -> unload -> unplug -> replug, 63-egpu-ignore.rules is still in
+# /run and would make mutter ignore the card again. Clearing it here, before the
+# card-already-up shortcut and before the driver creates the DRM node, is what
+# makes a replug work with no extra step. Harmless when there is nothing to clear.
+if egpu_clear_ignore_tag; then
+    hdr "Cleared the ignore tag left by --release"
+    info "mutter will use the card again in the next session"
+fi
+
 # "Up" means the driver is loaded, talks to the card, and the window is in
 # place. Anything less and the bring-up has work to do.
 card_is_up() {
@@ -552,8 +565,11 @@ fi
 hdr "7. Loading the driver"
 modprobe --ignore-install nvidia || { bad "modprobe nvidia failed"; exit 4; }
 ok "nvidia loaded"
-sleep 2
-if nvidia-smi >/dev/null 2>&1; then ok "nvidia-smi passes (this is where the reset used to happen)"
+# Wait for the driver to have probed the card (2 s at most - the old fixed delay),
+# and give nvidia-smi one retry after that delay if it still fails.
+egpu_wait_until 2 compgen -G '/proc/driver/nvidia/gpus/*' >/dev/null
+if nvidia-smi >/dev/null 2>&1 || { sleep 2; nvidia-smi >/dev/null 2>&1; }; then
+    ok "nvidia-smi passes (this is where the reset used to happen)"
 else bad "nvidia-smi failed"; exit 5; fi
 if v=$(egpu_gsp_version); then ok "GSP RUNNING - firmware $v"
 elif (( WANT_GSP )); then warn "GSP requested, but the firmware reports no version"
@@ -564,7 +580,19 @@ else ok "GSP disabled as requested"; fi
 # wrong cost a day of debugging.
 egpu_load_display_stack
 
-sleep 3
+# Give KMS time to probe the connectors: wait for a connector to report
+# "connected" (3 s at most - the old fixed delay, which is still what a card
+# with no monitor costs).
+_kms_sees_monitor() {
+    local c
+    egpu_nv_card || return 1
+    for c in /sys/class/drm/"$EGPU_CARD"-*/status; do
+        [[ -e $c && $(cat "$c") == connected ]] && return 0
+    done
+    return 1
+}
+egpu_wait_until 3 _kms_sees_monitor
+sleep 0.5   # EDID/modes are filled in a moment after the status flips
 
 # ---------- 8. CARD OUTPUTS ----------
 hdr "8. Card outputs"

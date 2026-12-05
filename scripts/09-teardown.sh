@@ -2,9 +2,17 @@
 # 09-teardown.sh - let go of the card so the cable can be pulled while the
 # machine keeps running.
 #
-# UNTESTED. Nothing in this file has been run on this machine. On this platform
-# losing the card the wrong way is an instant reset with no log, so read the
-# ordering below before using it.
+# Keep to the ordering below: pulling the cable while the driver is still loaded
+# gave Xid 79 and a module that could not be unloaded until reboot.
+#
+# WHY --release ALSO LOCKS THE DEVICE NODES
+#
+# mutter-device-ignore only stops the compositor. Programs started afterwards
+# (a GTK4 terminal, VS Code) found the GPU on their own through the Vulkan/EGL
+# vendor libraries, opened /dev/nvidia0 and pinned the module. So --release also
+# makes the card's nodes root-only (egpu_hide_card), and run.sh undoes that on the
+# next bring-up. Anything that was ALREADY running with the card open keeps it;
+# --unload ends such programs (SIGTERM, then SIGKILL) before unloading.
 #
 # WHY THIS IS NOT ONE COMMAND
 #
@@ -57,24 +65,26 @@
 # Removing it restores nothing and only throws away the record of what state
 # the root port is in. The moved window lives until reboot either way.
 #
-# ⚠ PLUGGING THE CARD BACK IN, SAME BOOT - READ THIS FIRST
+# PLUGGING THE CARD BACK IN, SAME BOOT - NO EXTRA STEPS
 #
-# 04-window.sh refuses to run when its module is already loaded:
+# Plug the cable in and run:   sudo ./run.sh
 #
-#     [[ -d /sys/module/egpu_rp_window ]] && { echo "  ERROR: module already loaded - reboot"; exit 1; }
+# egpu_rp_window stays loaded, so 04-window.sh is never needed again: the kernel
+# assigns the card's BARs inside the window that is still in place (BAR1 256M
+# came back by itself - verified), and run.sh sees that and skips the window
+# setup. If a kernel ever fails to, run.sh stops and says reboot.
 #
-# So after a replug there are two outcomes: either the kernel assigns BARs by
-# itself inside the window that is still in place - and run.sh skips the
-# window setup and works - or it does not, and run.sh stops asking for a
-# reboot. Which one
-# you get is UNTESTED. Plan on needing a reboot before using the card again.
+# The one thing that used to bite: --release leaves 63-egpu-ignore.rules in /run,
+# which matches the card again the moment it returns, so mutter ignored it and
+# the monitor stayed black. run.sh now removes that rule on every start
+# (egpu_clear_ignore_tag), before it brings the card up or restarts the session.
 #
 # WHAT THIS ACTUALLY BUYS YOU
 #
 # Not your GUI windows - --release restarts the session, so those are lost
 # either way. What survives is everything OUTSIDE the graphical session: tmux,
 # builds, downloads. If you have nothing like that running, powering the
-# machine off is simpler, faster overall and actually tested.
+# machine off is simpler and faster overall.
 #
 # USAGE
 #
@@ -94,7 +104,7 @@ SELF="$DIR/$(basename "${BASH_SOURCE[0]}")"
 # shellcheck source=lib/egpu-lib.sh
 source "$DIR/../lib/egpu-lib.sh"          # reporters, egpu_nv_card, EGPU_NV_MODULES
 
-IGNORE_RULE=/run/udev/rules.d/63-egpu-ignore.rules   # /run: dies on reboot
+IGNORE_RULE=$EGPU_IGNORE_RULE   # /run: dies on reboot; run.sh also clears it on every bring-up
 
 MODE=status
 for a in "$@"; do case $a in
@@ -106,6 +116,16 @@ for a in "$@"; do case $a in
     *) echo "Unknown argument: $a" >&2; exit 1 ;;
 esac; done
 
+
+# Is pid $1 this script or one of its ancestors? (ending it would end us)
+is_ancestor() {
+    local want=$1 p=$$
+    while [[ -n $p && $p -gt 1 ]]; do
+        [[ $p == "$want" ]] && return 0
+        p=$(awk '{sub(/.*\) /,""); print $2}' "/proc/$p/stat" 2>/dev/null)
+    done
+    return 1
+}
 
 # Who has the card's DRM nodes open. This is the question that decides whether
 # unloading can work at all, so it is worth answering by name and not just as a
@@ -121,10 +141,12 @@ esac; done
 # 07-check-outputs.sh - three times in one package. readlink on each fd has no
 # pipeline at all.
 holders() {
-    local card=$1 p n fd t rnode="" found
-    [[ -n $card ]] || return 0
+    local card=${1:-__none__} p n fd t rnode="" found
+    # With no DRM card (it already fell off the bus) only /dev/nvidiaN is
+    # checked - which is exactly what pins the module in that state.
     # The render node belonging to the same PCI device as the card.
     for n in /sys/class/drm/renderD*; do
+        [[ $card != __none__ ]] || break
         [[ -e $n/device ]] || continue
         [[ $(readlink -f "$n/device") == $(readlink -f "/sys/class/drm/$card/device") ]] \
             && rnode=$(basename "$n")
@@ -137,6 +159,13 @@ holders() {
             case $t in
                 "/dev/dri/$card")             found=1; break ;;
                 "/dev/dri/${rnode:-__none__}") found=1; break ;;
+                # Not only DRM nodes. GTK4/EGL apps (a terminal emulator, a
+                # browser) open /dev/nvidiaN straight from the GL vendor library,
+                # and mutter-device-ignore does not touch that. These pin the
+                # nvidia module just as well. nvidia-persistenced is excluded:
+                # it is stopped by --unload itself.
+                /dev/nvidia[0-9]*)
+                    [[ $(cat "$p/comm" 2>/dev/null) == nvidia-persiste* ]] || { found=1; break; } ;;
             esac
         done
         (( found )) && printf '      %-8s %s\n' "${p#/proc/}" "$(cat "$p/comm" 2>/dev/null)"
@@ -167,21 +196,18 @@ show_state() {
     if [[ -f $IGNORE_RULE ]]; then
         ok "installed: $IGNORE_RULE  (this boot only)"
         info "mutter leaves the card alone in sessions started from now on"
+        [[ -f $EGPU_HIDE_RULE ]] && info "device nodes are root-only: $EGPU_HIDE_RULE"
     else
         info "not installed - mutter will open the card"
     fi
 
     hdr "Who is holding the card"
-    if [[ -n $EGPU_CARD ]]; then
-        local h; h=$(holders "$EGPU_CARD")
-        if [[ -n $h ]]; then
-            echo "$h"
-            [[ $EUID -eq 0 ]] || info "(run with sudo to see processes other than your own)"
-        else
-            ok "nothing holds it"
-        fi
+    h=$(holders "${EGPU_CARD:-}")
+    if [[ -n $h ]]; then
+        echo "$h"
+        [[ $EUID -eq 0 ]] || info "(run with sudo to see processes other than your own)"
     else
-        info "(no card to check)"
+        ok "nothing holds it"
     fi
 }
 
@@ -192,16 +218,7 @@ egpu_require_root "--$MODE"
 # ---------- OFF: undo --release, keep the driver ----------
 if [[ $MODE == off ]]; then
     hdr "Removing the ignore tag"
-    if [[ -f $IGNORE_RULE ]]; then
-        rm -f "$IGNORE_RULE" && ok "removed $IGNORE_RULE"
-        udevadm control --reload 2>/dev/null && ok "udev rules reloaded"
-        # Same reason as in 08-primary-gpu.sh --off: a reload only affects future
-        # events, so without a trigger the tag stays on the live device and the
-        # next session still ignores the card.
-        udevadm trigger --subsystem-match=drm 2>/dev/null && ok "drm devices retriggered"
-    else
-        info "was not installed"
-    fi
+    egpu_clear_ignore_tag || info "was not installed"
     echo
     info "mutter picks the card up again at the next session restart:"
     info "    sudo $EGPU_ROOT/run.sh --restart-ui"
@@ -213,28 +230,77 @@ if [[ $MODE == unload ]]; then
     hdr "Phase 2 - unloading the driver"
     egpu_nv_card || warn "no nvidia-owned DRM card - the driver may already be gone"
 
-    # Preflight. Unloading with the compositor still holding the card cannot
-    # work, and saying so up front is more useful than a modprobe error.
-    if [[ -n $EGPU_CARD ]]; then
-        held=$(holders "$EGPU_CARD")
-        if [[ -n $held ]]; then
-            bad "something still holds the card:"
-            echo "$held"
+    # Preflight. Unloading while something holds the card cannot work. What can
+    # be done about it depends on who holds it:
+    #
+    #   gnome-shell / Xwayland  cannot be ended - that is --release's job
+    #   anything else           a terminal emulator, browser, game, CUDA job:
+    #                           these are ended here (SIGTERM, then SIGKILL)
+    #
+    # Pulling the cable instead is not an option: it was tried on 2026-12-05
+    # with ptyxis holding /dev/nvidia0 - no reset, but Xid 79, and the module
+    # stayed wedged until the holder was gone.
+    held=$(holders "${EGPU_CARD:-}")
+    if [[ -n $held ]]; then
+        bad "something still holds the card:"
+        echo "$held"
+        if [[ $held == *gnome-shell* || $held == *Xwayland* || $held == *gdm* ]]; then
             echo
-            info "Run phase 1 first, which makes mutter let go:"
+            bad "the compositor still has it - that needs phase 1 first:"
             info "    sudo $SELF --release"
-            info "If you already did, the ignore tag only takes effect in a"
-            info "session started AFTER it was installed - restart the session."
+            info "(the ignore tag only works in a session started after it exists)."
             exit 1
         fi
-        ok "nothing holds the card"
+        pids=$(holders "${EGPU_CARD:-}" | awk '{print $1}')
+
+        # If one of the holders is the terminal this script runs in, ending it
+        # kills the script too. Hand the whole phase over to systemd first.
+        if [[ -z ${EGPU_DETACHED:-} ]]; then
+            for t in $pids; do
+                if is_ancestor "$t"; then
+                    warn "your own terminal (pid $t) holds the card - continuing detached"
+                    info "this window will close; the result is in $EGPU_LOGS/unload-*.log"
+                    exec systemd-run --pipe --wait --collect --quiet \
+                        --unit="egpu-unload-$$" --setenv=EGPU_DETACHED=1 \
+                        --setenv=EGPU_NO_COUNTDOWN=1 "$SELF" --unload
+                fi
+            done
+        fi
+        if [[ -n ${EGPU_DETACHED:-} ]]; then
+            mkdir -p "$EGPU_LOGS"
+            trap '' PIPE
+            exec > >(tee -p -a "$EGPU_LOGS/unload-$(date +%Y%m%d-%H%M%S).log") 2>&1
+        fi
+
+        echo
+        warn "ending these programs so the driver can be unloaded"
+        if [[ -z ${EGPU_NO_COUNTDOWN:-} ]]; then
+            warn "in 5 s - press Ctrl+C to cancel"
+            sleep 5
+        fi
+        for t in $pids; do kill -TERM "$t" 2>/dev/null; done
+        sleep 3
+        for t in $pids; do
+            [[ -d /proc/$t ]] && { warn "pid $t ignored SIGTERM - killing"; kill -KILL "$t" 2>/dev/null; }
+        done
+        sleep 1
+        held=$(holders "${EGPU_CARD:-}")
+        if [[ -n $held ]]; then
+            bad "still held after ending them:"
+            echo "$held"
+            bad "DO NOT PULL THE CABLE - the driver is still loaded and bound."
+            exit 1
+        fi
     fi
+    ok "nothing holds the card"
 
     systemctl stop nvidia-persistenced 2>/dev/null && ok "stopped nvidia-persistenced" || true
     # The loop is egpu_unload_stack; only the advice on failure is ours, which
     # is what EGPU_UNLOAD_FAILED exists for.
     if ! egpu_unload_stack; then
-        info "${EGPU_UNLOAD_FAILED:-something} was reopened. Check: sudo $SELF --status"
+        bad "DO NOT PULL THE CABLE - the driver is still loaded."
+        info "${EGPU_UNLOAD_FAILED:-something} would not unload. Who holds it:  sudo lsof /dev/nvidia*"
+        info "Close those programs (terminal emulators and browsers count), then --unload again."
         exit 1
     fi
 
@@ -262,9 +328,9 @@ if [[ $MODE == unload ]]; then
     echo "    - the card's BARs: still assigned. They go away when the device"
     echo "      leaves the PCI tree, i.e. when you pull the cable."
     echo
-    echo "  Before you plan on using the card again this boot: 04-window.sh"
-    echo "  refuses to run while egpu_rp_window is loaded, so a replug may"
-    echo "  need a reboot. UNTESTED - see the header of this script."
+    echo "  To use the card again in this boot, plug the cable back in and run:"
+    echo "      sudo $EGPU_ROOT/run.sh"
+    echo "  No reboot and no other step: it clears the ignore tag itself."
     exit 0
 fi
 
@@ -307,6 +373,16 @@ else
     info "mutter reads tags when it starts, so this may still be fine."
 fi
 
+hdr "Hiding the card from everything else"
+# mutter-device-ignore only stops the compositor. Programs started after the
+# restart (terminal, VS Code, browsers) would still open /dev/nvidia0 and pin
+# the module. See the comment above egpu_hide_card in the library.
+if egpu_hide_card; then
+    ok "device nodes are root-only now (nothing started from here on can open the card)"
+else
+    bad "could not restrict the device nodes - new programs may grab the card again"
+fi
+
 hdr "RESTARTING THE SESSION"
 warn "every open window will be lost - that is unavoidable here"
 info "udev tags are read when mutter starts; there is no live way to make it"
@@ -333,6 +409,7 @@ if systemd-run --collect --unit=egpu-teardown-restart \
     echo "  Only then is the cable safe to pull."
     echo
     echo "  Changed your mind? sudo $SELF --off  then restart the session again."
+    echo "  Replugging later needs only: sudo $EGPU_ROOT/run.sh"
     exit 0
 fi
 bad "could not hand off the restart"

@@ -764,6 +764,40 @@ egpu_resolve_or_die() {
 #
 # module/Makefile owns the build path; ask make for it so it is stated in
 # exactly one place. Sets EGPU_BUILDDIR and EGPU_KO.
+# Polling instead of fixed sleeps. Each takes the OLD sleep length as its limit,
+# so the worst case is the same as before and the common case is much shorter.
+#
+# egpu_wait_until SECS CMD...   poll CMD every 0.1 s until it succeeds.
+#                               Returns CMD's last status (0 = condition met).
+egpu_wait_until() {
+    local n=$(( $1 * 10 )) i
+    shift
+    for (( i = 0; i < n; i++ )); do
+        "$@" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    "$@" 2>/dev/null
+}
+
+# egpu_wait_pci_quiet SECS TENTHS   wait until the number of PCI devices has not
+#                               changed for TENTHS x 0.1 s, at most SECS in all.
+#                               Enumeration behind a Thunderbolt tunnel arrives in
+#                               pieces; this is "has it stopped arriving".
+egpu_wait_pci_quiet() {
+    local max=$(( $1 * 10 )) need=$2 i last cur same=0
+    last=$(ls "$PCI_DEVICES" | wc -l)
+    for (( i = 0; i < max; i++ )); do
+        sleep 0.1
+        cur=$(ls "$PCI_DEVICES" | wc -l)
+        if [[ $cur == "$last" ]]; then
+            (( ++same >= need )) && return 0
+        else
+            same=0; last=$cur
+        fi
+    done
+    return 1
+}
+
 egpu_module_ko() {
     local d
     d=$(make --no-print-directory -C "$EGPU_MODULE" -s print-builddir 2>/dev/null)
@@ -928,6 +962,96 @@ egpu_write_mutter_tag_rule() {
         printf 'SUBSYSTEM=="drm", ENV{DEVTYPE}=="drm_minor", ENV{DEVNAME}=="/dev/dri/card[0-9]", SUBSYSTEMS=="pci", ATTRS{vendor}=="%s", ATTRS{device}=="%s", TAG+="%s"\n' \
             "$EGPU_CARD_VENDOR" "$EGPU_CARD_DEVICE" "$tag"
     } > "$file"
+}
+
+# ---------------------------------------------------------------- release state
+#
+# --release has TWO parts, and the second one is what makes it real:
+#
+#   1. mutter-device-ignore   the compositor stops opening the card
+#   2. hide the device nodes  nothing ELSE can open it either
+#
+# Part 2 exists because of 2026-12-05: with only part 1, every program started
+# after the session restart - the terminal (GTK4), VS Code (Electron) - still
+# loaded the NVIDIA GL/Vulkan stack, opened /dev/nvidia0 and the render node,
+# and pinned the module. mutter-device-ignore says nothing to them: they find
+# the GPU through the Vulkan/EGL vendor libraries, which open /dev/nvidia*
+# by themselves. Taking away the permission makes those libraries find no
+# device and fall back to the Radeon/Intel, so new windows never land on it.
+#
+# Both are teardown STATE, not configuration: in /run (tmpfs), cleared by
+# egpu_clear_ignore_tag, which every run.sh calls first - otherwise a replug
+# without reboot would bring the card back ignored AND unreadable.
+EGPU_IGNORE_RULE=/run/udev/rules.d/63-egpu-ignore.rules
+EGPU_HIDE_RULE=/run/udev/rules.d/72-egpu-hide.rules   # < 73-seat-late, which applies uaccess
+
+# Every device node a client needs to use the card, as they exist right now.
+egpu_card_nodes() {
+    local n
+    for n in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
+        [[ -c $n ]] && printf '%s\n' "$n"
+    done
+    [[ -n ${EGPU_CARD:-} ]] || return 0
+    for n in /sys/class/drm/card[0-9]* /sys/class/drm/renderD[0-9]*; do
+        [[ $n != *-* && -e $n/device ]] || continue
+        if [[ $(readlink -f "$n/device") == $(readlink -f "/sys/class/drm/$EGPU_CARD/device") ]]; then
+            printf '/dev/dri/%s\n' "${n##*/}"
+        fi
+    done
+}
+
+# Make the card unusable for everyone but root. egpu_nv_card must have run.
+egpu_hide_card() {
+    local n
+    mkdir -p "$(dirname "$EGPU_HIDE_RULE")" || return 1
+    {
+        printf '# Written by %s --release. Teardown state, /run only, removed by run.sh.\n#\n' "${0##*/}"
+        printf '# Keeps every program except root away from the external GPU DRM nodes, so\n'
+        printf '# nothing started after the session restart can open it. Without this the\n'
+        printf '# uaccess ACL hands the render node back to the logged-in user on every\n'
+        printf '# udev change event (for example a monitor hotplug).\n'
+        printf 'SUBSYSTEM=="drm", ENV{DEVTYPE}=="drm_minor", SUBSYSTEMS=="pci", ATTRS{vendor}=="%s", ATTRS{device}=="%s", TAG-="uaccess", OWNER="root", GROUP="root", MODE="0600"\n' \
+            "$EGPU_CARD_VENDOR" "$EGPU_CARD_DEVICE"
+    } > "$EGPU_HIDE_RULE" || return 1
+    udevadm control --reload 2>/dev/null
+    udevadm trigger --subsystem-match=drm 2>/dev/null
+    udevadm settle 2>/dev/null
+    # udev will not strip an ACL it granted earlier, and /dev/nvidia* are not
+    # udev's at all (created by ub-device-create / nvidia-modprobe).
+    for n in $(egpu_card_nodes); do
+        setfacl -b "$n" 2>/dev/null
+        chown root:root "$n" && chmod 0600 "$n" || return 1
+    done
+    return 0
+}
+
+# Undo egpu_hide_card and the ignore tag. Returns 0 if either was in place.
+egpu_clear_ignore_tag() {
+    local had=1 n
+    if [[ -f $EGPU_IGNORE_RULE ]]; then
+        rm -f "$EGPU_IGNORE_RULE" && ok "removed $EGPU_IGNORE_RULE"
+        had=0
+    fi
+    if [[ -f $EGPU_HIDE_RULE ]]; then
+        rm -f "$EGPU_HIDE_RULE" && ok "removed $EGPU_HIDE_RULE"
+        had=0
+    fi
+    (( had == 0 )) || return 1
+    udevadm control --reload 2>/dev/null && ok "udev rules reloaded"
+    # A reload only affects future events; the retrigger puts the change on a
+    # DRM node that already exists (the card-already-up case), so the next
+    # session start no longer sees mutter-device-ignore on it, and uaccess
+    # hands the render node back.
+    udevadm trigger --subsystem-match=drm 2>/dev/null && ok "drm devices retriggered"
+    udevadm settle 2>/dev/null
+    # The nvidia nodes were chmod'ed by hand, so they are restored by hand to
+    # what the driver creates them as. This also covers nodes that outlived an
+    # --unload with mode 0600: the next bring-up would otherwise inherit it.
+    for n in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
+        [[ -c $n ]] && chmod 0666 "$n"
+    done
+    ok "device nodes accessible again"
+    return 0
 }
 
 # One row per connector of a card: name, status, EDID size, first mode.

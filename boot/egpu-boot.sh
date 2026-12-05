@@ -202,8 +202,10 @@ if [[ -z $EGPU_TB_UUID && ! -s $LEARNED ]] && ids=$(enclosure_ids 2>/dev/null); 
     mkdir -p "$STATE_DIR" && echo "$ids" > "$LEARNED" && say "learned the enclosure: $ids"
 fi
 
-# Let the tunnel finish enumerating before the subtree is removed and rescanned.
-sleep 3
+# Let the tunnel finish enumerating before the subtree is removed and rescanned:
+# until the PCI device count has been stable for 0.5 s (3 s at most - the old
+# fixed delay).
+egpu_wait_pci_quiet 3 5
 
 say "run.sh $EGPU_BOOT_ARGS"
 # shellcheck disable=SC2086
