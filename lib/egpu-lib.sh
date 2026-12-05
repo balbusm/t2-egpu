@@ -1097,6 +1097,73 @@ egpu_show_link() {
     done
 }
 
+# ---------------------------------------------------------------- readiness
+#
+# "Is the card up?" answered from config space alone: no BAR is touched and nothing
+# is loaded, so it is safe to ask at any point and as often as needed. Needs root
+# (setpci cannot see the PCIe capability otherwise).
+#
+# What it can say: every device from the card up to the root port answers, no link
+# on the path is training, and the link status (speed, width, flags) of every one of
+# them stopped changing. What it cannot say: whether the driver's GSP boot will
+# succeed - only the load itself shows that.
+
+# One sample of a list of devices (card first, then its ancestors up to the root
+# port). Prints "<bdf>=<LnkSta> ..." and returns 1 if a device does not answer (no
+# read, vendor ID 0xffff) or a link is training. A bridge whose PCIe capability
+# cannot be read counts as "none" instead of failing.
+egpu_path_sample() {
+    local d id st
+    for d in "$@"; do
+        id=$(setpci -s "$d" VENDOR_ID 2>/dev/null) || return 1
+        [[ -n $id && $id != ffff ]] || return 1
+        st=$(setpci -s "$d" "$EGPU_LNKSTA" 2>/dev/null) || st=none
+        [[ $st == none ]] || (( ! (0x$st & 0x0800) )) || return 1   # Link Training
+        printf '%s=%s ' "$d" "$st"
+    done
+}
+
+# egpu_card_ready DEV [SECS=5] [HOLD_TENTHS=10]
+# 0 once the path answers and the link status of EVERY device on it has been
+# identical and non-training for HOLD_TENTHS x 0.1 s of wall-clock time. 1 if that
+# did not happen within SECS. A retrain or a speed change restarts the window: that
+# is what "the link is still moving" looks like (the Gen3<->Gen4 oscillation,
+# below). The path is worked out once; each sample then costs only the setpci reads.
+egpu_card_ready() {
+    local dev=$1 secs=${2:-5} hold=$(( ${3:-10} * 100 )) path cur last= t0 since now
+    path="$dev $(egpu_ancestors "$dev")"
+    t0=$(( ${EPOCHREALTIME/./} / 1000 )); since=$t0
+    while :; do
+        now=$(( ${EPOCHREALTIME/./} / 1000 ))
+        # shellcheck disable=SC2086
+        if cur=$(egpu_path_sample $path) && [[ -n $cur && $cur == "$last" ]]; then
+            (( now - since >= hold )) && return 0
+        else
+            since=$now
+        fi
+        last=$cur
+        (( now - t0 >= secs * 1000 )) && return 1
+        sleep 0.05
+    done
+}
+
+# Human-readable version of one sample, for logs and for "egpu-boot --check-link".
+egpu_check_link() {
+    local d id st
+    for d in "$1" $(egpu_ancestors "$1"); do
+        if ! id=$(setpci -s "$d" VENDOR_ID 2>/dev/null) || [[ -z $id ]]; then
+            printf '      %s  no config read\n' "$d"; continue
+        fi
+        if ! st=$(setpci -s "$d" "$EGPU_LNKSTA" 2>/dev/null); then
+            printf '      %s  id=%s  (no PCIe capability)\n' "$d" "$id"; continue
+        fi
+        printf '      %s  id=%s  LnkSta=%s x%d  %s  %s\n' "$d" "$id" \
+            "$(egpu_speed_name $((0x$st)))" $(( (0x$st >> 4) & 0x3f )) \
+            "$([[ $((0x$st & 0x0800)) -ne 0 ]] && echo 'TRAINING' || echo 'Train-')" \
+            "$([[ $((0x$st & 0x2000)) -ne 0 ]] && echo 'DLActive+' || echo 'DLActive-')"
+    done
+}
+
 # Target Link Speed = Gen<n>, plus bit 5 (Hardware Autonomous Speed Disable).
 # Both are what stop the Gen3<->Gen4 oscillation behind the tunnel from
 # retraining inside the GSP handshake window.

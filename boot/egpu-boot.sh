@@ -32,6 +32,11 @@
 #   sudo egpu-boot --clean     forget the learned id. The next boot with a card
 #                              learns it again (and waits up to EGPU_BOOT_WAIT s
 #                              once, for any card).
+#   sudo egpu-boot --check-link  read-only: print the link status of the card and
+#                              of every bridge up to the root port, then wait up to
+#                              5 s for it to hold still for 1 s. Exit 0 = steady,
+#                              1 = not steady / no card. Loads nothing. This is the
+#                              same test run.sh makes right before loading the driver.
 #
 # What it does, in order:
 #   1. kill switch        "egpu.skip" on the kernel command line -> do nothing
@@ -61,6 +66,7 @@
 # USAGE:  sudo egpu-boot            # same as the boot service, by hand
 #         sudo egpu-boot --refresh  # replace the learned enclosure with the connected one
 #         sudo egpu-boot --clean    # forget the learned enclosure
+#         sudo egpu-boot --check-link  # is the link to the card steady? (read-only)
 
 set -uo pipefail
 SELFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -73,6 +79,7 @@ case ${1:-} in
     -h|--help) egpu_usage "$0"; exit 0 ;;
     --refresh) MODE=refresh ;;
     --clean)   MODE=clean ;;
+    --check-link) MODE=check-link ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
 esac
 (( $# <= 1 )) || { echo "Too many arguments" >&2; exit 2; }
@@ -129,6 +136,22 @@ enclosure_ids() {
 }
 
 case $MODE in
+check-link)
+    if [[ -z $(egpu_candidates) ]] || ! egpu_resolve "${GPU:-}" >/dev/null 2>&1; then
+        echo "egpu-boot: no external GPU found - connect and power on the enclosure first" >&2
+        exit 1
+    fi
+    say "link from $EGPU_GPU up to the root port:"
+    egpu_check_link "$EGPU_GPU"
+    t0=$EPOCHREALTIME
+    if egpu_card_ready "$EGPU_GPU" 5 10; then
+        say "steady for 1 s (reached after $(printf '%.1f' "$(bc -l <<<"$EPOCHREALTIME - $t0")") s) - ready"
+        exit 0
+    fi
+    say "NOT steady within 5 s - a driver load now is not safe. Current state:"
+    egpu_check_link "$EGPU_GPU"
+    exit 1
+    ;;
 clean)
     if [[ -e $LEARNED ]]; then
         old=$(cat "$LEARNED" 2>/dev/null)

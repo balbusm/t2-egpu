@@ -259,6 +259,13 @@ bar1_assigned() {
 }
 egpu_wait_until 6 bar1_assigned
 egpu_wait_pci_quiet 3 10
+# Early read of the link only (0.5 s steady). The gate that matters is in run.sh,
+# right before the driver loads, so this one reports and never stops anything.
+if egpu_card_ready "$DEV" 6 5; then
+    echo "  link steady after the rescan"
+else
+    echo "  WARNING: the link is not steady after the rescan - run.sh will check again before loading" >&2
+fi
 mark "AFTER rescan of the secondary bus"
 
 # ---------------------------------------------------------------- 6

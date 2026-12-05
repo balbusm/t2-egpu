@@ -27,8 +27,13 @@ Before=shutdown.target
 Type=oneshot
 ExecStart=/usr/local/bin/egpu-boot
 # Costs nothing without the enclosure (exits at once). With it, a bring-up takes
-# well under a minute; the limit only bounds a hang so the login screen still comes.
-TimeoutStartSec=300
+# ~10 s; the limit only bounds a hang so the login screen still comes. It used to be
+# 300 s: a hung "modprobe nvidia" (stuck in the driver's init, unkillable) then kept
+# the login screen away for five minutes.
+TimeoutStartSec=90
+# A process stuck inside the kernel ignores SIGKILL. Do not let it hold up the
+# shutdown for the default 90 s + 90 s.
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target

@@ -563,6 +563,21 @@ fi
 
 # ---------- 7. LOAD ----------
 hdr "7. Loading the driver"
+# Gate: the link must be steady right before the load. A load into a link that is
+# still retraining once hung the machine inside the driver's init (modprobe stuck
+# in the kernel, unkillable, shutdown blocked). Not loading costs the card for this
+# boot; run.sh by hand brings it up later. EGPU_SKIP_LINK_CHECK=1 bypasses the gate.
+if [[ ${EGPU_SKIP_LINK_CHECK:-0} == 1 ]]; then
+    warn "link check skipped (EGPU_SKIP_LINK_CHECK=1)"
+elif egpu_card_ready "$GPU" 4 10; then
+    ok "link steady for 1 s (every device from the card to the root port)"
+else
+    warn "the link to $GPU is NOT steady after 4 s - NOT loading the driver"
+    egpu_check_link "$GPU"
+    info "the card stays unused this boot. Retry: sudo $0 $*"
+    info "Diagnose: sudo egpu-boot --check-link   (bypass: EGPU_SKIP_LINK_CHECK=1)"
+    exit 6
+fi
 modprobe --ignore-install nvidia || { bad "modprobe nvidia failed"; exit 4; }
 ok "nvidia loaded"
 # Wait for the driver to have probed the card (2 s at most - the old fixed delay),
