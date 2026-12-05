@@ -17,7 +17,7 @@
 #                bridge above the card.
 #   GSP          firmware enabled, then the driver stack is loaded.
 #
-#   primary GPU  --primary-gpu (step 10, 09-primary-gpu.sh). A udev tag making
+#   primary GPU  --primary-gpu (step 10, 08-primary-gpu.sh). A udev tag making
 #                the card mutter's primary GPU, after which applications render
 #                on it natively.
 #
@@ -51,8 +51,9 @@
 # RISK
 #
 # The graphical session stays up, so an unexpected reset costs you unsaved
-# work. GSP with the cap is verified, but on a single machine. The cautious
-# variant that detaches from the session is 07-link-cap-gsp.sh.
+# work. GSP with the cap is verified, but on a single machine. To bring the card
+# up with no session at all, let egpu-boot do it before the login screen
+# (boot/egpu-boot.sh).
 #
 # TOPOLOGY
 #
@@ -123,7 +124,7 @@
 #                                    # Safe at boot though - the card is absent
 #                                    # then, so the udev rule matches nothing.
 #                                    # Recovery and details:
-#                                    #   ./scripts/09-primary-gpu.sh --help
+#                                    #   ./scripts/08-primary-gpu.sh --help
 #                                    #
 #                                    # Needs a session restart to take effect;
 #                                    # combine with --restart-ui.
@@ -149,10 +150,13 @@
 #                                    # the nvidia stack and verify nothing
 #                                    # holds the card. NOW the cable can go.
 #
-# Both delegate to 10-teardown.sh, which explains the reasoning and the
-# caveats - including that a replug may need a reboot, and that powering the
-# machine off is simpler if you have nothing running outside the session.
-# UNTESTED.
+#   sudo ./run.sh                    # after plugging the cable back in: that is
+#                                    # all. It clears the ignore tag that
+#                                    # --release left behind, brings the card up
+#                                    # and restarts the session. No reboot.
+#
+# Both delegate to 09-teardown.sh, which explains the reasoning. Powering the
+# machine off is still simpler if you have nothing running outside the session.
 #   sudo ./run.sh --restart-ui       # also restart the session, so the
 #                                   # compositor picks up the card:
 #                                   #   card already up -> restart only
@@ -209,15 +213,15 @@ unload_stack() {
 # --off USED TO BE PARSED WITH THE REST, and that was a real hole: run.sh
 # itself prints "power-cycle the enclosure, then: sudo $0 --off" after the card
 # falls off the bus, which is precisely the state in which the card is absent.
-# The advice could not be followed. 07-link-cap-gsp.sh had this right all along
-# ("Reverting must ALWAYS work") and this now matches it.
+# The advice could not be followed: reverting must ALWAYS work, so --off is now
+# handled before the card is looked for.
 #
 # WHAT EACH ONE UNDOES:
 #   --reset    the GPU-SELECTION layer only - who composites (step 10).
 #              No driver state whatsoever.
 #   --off      the DRIVER-level configuration: restores the GSP block and
 #              removes the link cap. Ends with "reboot, then run again".
-#   --release  } delegated wholesale to 10-teardown.sh. "exec" keeps this a
+#   --release  } delegated wholesale to 09-teardown.sh. "exec" keeps this a
 #   --unload   } pure front door: one place knows how teardown works.
 
 do_reset() {
@@ -226,10 +230,10 @@ do_reset() {
     local rc=0
     # Compositing first: it is the one that needs root and the one that decides
     # whether the desktop depends on the card at all.
-    if [[ -x $EGPU_SCRIPTS/09-primary-gpu.sh ]]; then
-        "$EGPU_SCRIPTS/09-primary-gpu.sh" --off || rc=1
+    if [[ -x $EGPU_SCRIPTS/08-primary-gpu.sh ]]; then
+        "$EGPU_SCRIPTS/08-primary-gpu.sh" --off || rc=1
     else
-        echo "  ! missing $EGPU_SCRIPTS/09-primary-gpu.sh" >&2; rc=1
+        echo "  ! missing $EGPU_SCRIPTS/08-primary-gpu.sh" >&2; rc=1
     fi
     printf '\n'
     echo "  Compositing returns to the Radeon at the next session restart:"
@@ -272,8 +276,8 @@ do_off() {
 
 for a in "$@"; do case $a in
     -h|--help) egpu_usage "$0"; exit 0 ;;
-    --release) exec "$EGPU_SCRIPTS/10-teardown.sh" --release ;;
-    --unload)  exec "$EGPU_SCRIPTS/10-teardown.sh" --unload ;;
+    --release) exec "$EGPU_SCRIPTS/09-teardown.sh" --release ;;
+    --unload)  exec "$EGPU_SCRIPTS/09-teardown.sh" --unload ;;
     --reset)   do_reset; exit $? ;;
     --off)     do_off;   exit $? ;;
 esac; done
@@ -309,7 +313,7 @@ esac; done
 # It restarts the session - every open window is lost - and switches
 # compositing to the eGPU. That switch is verified working here, but it makes
 # the card a single point of failure for the whole desktop. Recovery, if a
-# session ever does not come back: 09-primary-gpu.sh --help.
+# session ever does not come back: 08-primary-gpu.sh --help.
 #
 # PASSING ANY FLAG SUPPRESSES BOTH DEFAULTS, so explicit invocations stay
 # predictable. That also means the two useful subsets need no extra flags -
@@ -361,7 +365,7 @@ if (( DEFAULTS_APPLIED )); then
     info "Verified here: external monitor 137.9 -> 230 fps, internal 181.1 -> ~150"
     warn "the card becomes a single point of failure for the whole desktop"
     info "Recovery if the desktop does not come back:"
-    info "  Ctrl+Alt+F3, then: sudo $EGPU_SCRIPTS/09-primary-gpu.sh --off"
+    info "  Ctrl+Alt+F3, then: sudo $EGPU_SCRIPTS/08-primary-gpu.sh --off"
     info "  followed by:       sudo systemctl restart gdm"
     info "  or just reboot - the rule lives in /run and the card is absent at boot"
     info ""
@@ -392,6 +396,16 @@ fi
 # Restarting the session before the card exists accomplishes nothing: the
 # compositor comes back and still finds no GPU. The card has to be up first,
 # which is why the restart then happens at the very end of this script.
+
+# ---------- STALE ignore tag from --release ----------
+# After release -> unload -> unplug -> replug, 63-egpu-ignore.rules is still in
+# /run and would make mutter ignore the card again. Clearing it here, before the
+# card-already-up shortcut and before the driver creates the DRM node, is what
+# makes a replug work with no extra step. Harmless when there is nothing to clear.
+if egpu_clear_ignore_tag; then
+    hdr "Cleared the ignore tag left by --release"
+    info "mutter will use the card again in the next session"
+fi
 
 # "Up" means the driver is loaded, talks to the card, and the window is in
 # place. Anything less and the bring-up has work to do.
@@ -551,19 +565,34 @@ fi
 hdr "7. Loading the driver"
 modprobe --ignore-install nvidia || { bad "modprobe nvidia failed"; exit 4; }
 ok "nvidia loaded"
-sleep 2
-if nvidia-smi >/dev/null 2>&1; then ok "nvidia-smi passes (this is where the reset used to happen)"
+# Wait for the driver to have probed the card (2 s at most - the old fixed delay),
+# and give nvidia-smi one retry after that delay if it still fails.
+egpu_wait_until 2 compgen -G '/proc/driver/nvidia/gpus/*' >/dev/null
+if nvidia-smi >/dev/null 2>&1 || { sleep 2; nvidia-smi >/dev/null 2>&1; }; then
+    ok "nvidia-smi passes (this is where the reset used to happen)"
 else bad "nvidia-smi failed"; exit 5; fi
 if v=$(egpu_gsp_version); then ok "GSP RUNNING - firmware $v"
 elif (( WANT_GSP )); then warn "GSP requested, but the firmware reports no version"
 else ok "GSP disabled as requested"; fi
 # nvidia_uvm, nvidia_modeset, /dev/nvidia-modeset and nvidia_drm, in that order.
 # The sequence, and why the device node has to be created by hand, are in
-# egpu_load_display_stack: it was written out twice - here and in
-# 07-link-cap-gsp - and getting that node wrong cost a day of debugging.
+# egpu_load_display_stack: it used to be written out twice, and getting that node
+# wrong cost a day of debugging.
 egpu_load_display_stack
 
-sleep 3
+# Give KMS time to probe the connectors: wait for a connector to report
+# "connected" (3 s at most - the old fixed delay, which is still what a card
+# with no monitor costs).
+_kms_sees_monitor() {
+    local c
+    egpu_nv_card || return 1
+    for c in /sys/class/drm/"$EGPU_CARD"-*/status; do
+        [[ -e $c && $(cat "$c") == connected ]] && return 0
+    done
+    return 1
+}
+egpu_wait_until 3 _kms_sees_monitor
+sleep 0.5   # EDID/modes are filled in a moment after the status flips
 
 # ---------- 8. CARD OUTPUTS ----------
 hdr "8. Card outputs"
@@ -629,16 +658,16 @@ fi
 # starts carrying the whole composited desktop instead of just window buffers.
 # Worth it only if you mostly work on the external monitor - hence opt-in.
 #
-# Must run AFTER the driver is loaded: 09-primary-gpu.sh reads the card's PCI
+# Must run AFTER the driver is loaded: 08-primary-gpu.sh reads the card's PCI
 # IDs from the live device rather than hardcoding them.
 if [[ $PRIMARY_GPU != keep ]]; then
     hdr "10. Compositor's primary GPU (--primary-gpu)"
-    if [[ ! -x $EGPU_SCRIPTS/09-primary-gpu.sh ]]; then
-        warn "missing $EGPU_SCRIPTS/09-primary-gpu.sh - skipping"
+    if [[ ! -x $EGPU_SCRIPTS/08-primary-gpu.sh ]]; then
+        warn "missing $EGPU_SCRIPTS/08-primary-gpu.sh - skipping"
     elif [[ $PRIMARY_GPU == on ]]; then
         # NON-FATAL on purpose: this is an optimisation on top of a card that
         # already works. It must not turn a good bring-up into a failure.
-        if "$EGPU_SCRIPTS/09-primary-gpu.sh" --on; then
+        if "$EGPU_SCRIPTS/08-primary-gpu.sh" --on; then
             (( RESTART_UI )) || {
                 warn "not active yet - it needs a session restart"
                 info "    sudo $0 --restart-ui"
@@ -648,7 +677,7 @@ if [[ $PRIMARY_GPU != keep ]]; then
             warn "could not set the primary GPU - the card is up regardless"
         fi
     else
-        "$EGPU_SCRIPTS/09-primary-gpu.sh" --off || warn "could not remove the primary-GPU override"
+        "$EGPU_SCRIPTS/08-primary-gpu.sh" --off || warn "could not remove the primary-GPU override"
     fi
 fi
 
@@ -657,8 +686,8 @@ if (( RESTART_UI )); then
 fi
 
 hdr "DONE"
-echo "  Check outputs later:  sudo $EGPU_SCRIPTS/08-check-outputs.sh --force"
-echo "  Who composites:       $EGPU_SCRIPTS/09-primary-gpu.sh --status"
+echo "  Check outputs later:  sudo $EGPU_SCRIPTS/07-check-outputs.sh --force"
+echo "  Who composites:       $EGPU_SCRIPTS/08-primary-gpu.sh --status"
 echo "  GPU selection reset:  sudo $0 --reset"
 echo "  Restart the session:  sudo $0 --restart-ui"
 echo "  Revert to no-GSP:     sudo $0 --off"

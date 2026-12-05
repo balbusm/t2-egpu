@@ -2,11 +2,13 @@
 # 03-build-module.sh - rebuild the window module, then run 04-window and
 # 05-load-driver. Called by run.sh; usable on its own.
 #
-# WHY REBUILD EVERY TIME
+# WHEN IT REBUILDS
 #
 # egpu_rp_window is an out-of-tree module and must match the running kernel's
-# vermagic. Rebuilding on every run means a kernel update inside the supported
-# line needs no manual step.
+# vermagic. It is rebuilt whenever the built .ko is missing, was built for a
+# different kernel, or a source file is newer than it - so a kernel update inside
+# the supported line needs no manual step. An up-to-date build is reused (the
+# rebuild cost ~2.5 s on every boot).
 #
 # STEPS
 #
@@ -90,7 +92,15 @@ fi
 
 echo
 echo "=== 2. Rebuilding the window module for $RUN ==="
-make -C "$MODDIR" clean all 2>&1 | tail -6 | sed 's/^/  /' || true
+# Skip the build when the artifact is already for this kernel and no source is
+# newer than it (saves ~2.5 s on every boot). Anything else rebuilds as before.
+if [[ -f $EGPU_KO ]] \
+   && [[ $(modinfo "$EGPU_KO" 2>/dev/null | awk '/^vermagic:/ {print $2}') == "$RUN" ]] \
+   && [[ -z $(find "$MODDIR" -maxdepth 1 -type f \( -name '*.c' -o -name Makefile \) -newer "$EGPU_KO") ]]; then
+    echo "  up to date for $RUN - not rebuilding"
+else
+    make -C "$MODDIR" clean all 2>&1 | tail -6 | sed 's/^/  /' || true
+fi
 printf "  artifacts: %s\n" "$EGPU_BUILDDIR"
 # This script runs under sudo, so hand the artifacts back to the invoking
 # user - same reason as LOGDIR above. Otherwise the next non-root build

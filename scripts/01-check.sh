@@ -141,7 +141,7 @@ if eff=$(modprobe --dry-run --ignore-install --show-depends nvidia_drm 2>/dev/nu
     if [[ $last == modeset=1 ]]; then
         pass "effective $last - KMS enabled (required for display)"
     else
-        # NOT a blocker: run.sh and 07-link-cap-gsp.sh pass "modeset=1" on the
+        # NOT a blocker: run.sh passes "modeset=1" on the
         # modprobe command line, which is appended last and therefore wins. The
         # conflict only bites something ELSE loading nvidia_drm - a service, a
         # udev rule, or you by hand. Worth fixing, not worth refusing to run.
@@ -331,8 +331,8 @@ fi
 
 hdr "8. Package integrity"
 #
-# The list used to be written out by hand and had fallen behind: 09-primary-gpu,
-# 10-teardown and lib/egpu-lib.sh were all missing from it, and run.sh execs the
+# The list used to be written out by hand and had fallen behind: 08-primary-gpu,
+# 09-teardown and lib/egpu-lib.sh were all missing from it, and run.sh execs the
 # first two and sources the third. The required set is still explicit - a glob
 # cannot notice a file that is absent - but anything matching the numbered
 # pattern is additionally checked for the execute bit, so a new script cannot be
@@ -345,8 +345,8 @@ hdr "8. Package integrity"
 [[ -x $EGPU_ROOT/setup.sh ]] && pass "setup.sh" || fail "setup.sh - missing or not executable"
 [[ -x $EGPU_ROOT/boot/egpu-boot.sh ]] && pass "boot/egpu-boot.sh" || fail "boot/egpu-boot.sh - missing or not executable"
 for f in 01-check.sh 02-devices.sh 03-build-module.sh 04-window.sh \
-         05-load-driver.sh 06-bar-fallback.sh 07-link-cap-gsp.sh 08-check-outputs.sh \
-         09-primary-gpu.sh 10-teardown.sh; do
+         05-load-driver.sh 06-bar-fallback.sh 07-check-outputs.sh \
+         08-primary-gpu.sh 09-teardown.sh; do
     [[ -x $EGPU_SCRIPTS/$f ]] && pass "scripts/$f" || fail "scripts/$f - missing or not executable"
 done
 # setup/ is called by setup.sh, not by run.sh.
